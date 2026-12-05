@@ -44,7 +44,7 @@ jobs:
           cache: pip
 
       - name: Installation
-        run: pip install -e ".[transform,dev]"
+        run: pip install -e ".[transform,agent,dev]"
 
       - name: Lint (ruff)
         run: ruff check .

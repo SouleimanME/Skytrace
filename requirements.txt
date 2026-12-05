@@ -29,3 +29,7 @@ dbt-duckdb>=1.8
 streamlit>=1.49
 plotly>=5.22
 pydeck>=0.9
+
+# --- Couche IA (extra "agent", sans le serveur MCP inutile ici) ---
+anthropic>=2.17
+pyyaml>=6.0

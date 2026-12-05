@@ -54,6 +54,72 @@ def authenticated_settings(tmp_path) -> Settings:
 
 
 @pytest.fixture
+def mini_warehouse(tmp_path):
+    """Entrepot DuckDB miniature au schema des marts, pour la couche agent.
+
+    Rend (chemin de la base, repertoire dbt). Quelques lignes suffisent : on
+    teste le bac a sable, les outils et la boucle, pas la volumetrie.
+    """
+    import duckdb
+
+    base = tmp_path / "warehouse.duckdb"
+    with duckdb.connect(str(base)) as c:
+        c.execute("create schema marts")
+        c.execute(
+            """
+            create table marts.fct_aircraft_positions as
+            select * from (values
+              ('aaa001', timestamptz '2026-09-14 10:00:00+00', 'AFR12', 'France',
+               48.8, 2.3, 35000.0, 450.0, false, false, 'croisiere', null, 'world'),
+              ('aaa002', timestamptz '2026-09-14 10:00:00+00', 'DLH4', 'Germany',
+               50.1, 8.6, 12000.0, 300.0, false, false, 'montee', '7700 test', 'world'),
+              ('aaa003', timestamptz '2026-09-14 10:00:00+00', 'AFR99', 'France',
+               49.0, 2.5, 0.0, 0.0, true, false, 'sol', null, 'world'),
+              ('aaa001', timestamptz '2026-09-14 09:00:00+00', 'AFR12', 'France',
+               47.0, 1.0, 34000.0, 440.0, false, false, 'croisiere', null, 'world')
+            ) t(aircraft_icao24, snapshot_at, callsign, origin_country, latitude, longitude,
+                barometric_altitude_ft, ground_speed_kt, is_on_ground, is_position_stale,
+                flight_phase, emergency_kind, ingestion_region)
+            """
+        )
+        c.execute(
+            """
+            create table marts.dim_aircraft as
+            select * from (values ('aaa001', 'Air France'), ('aaa002', 'Lufthansa'),
+                                  ('aaa003', 'Air France'))
+            t(aircraft_icao24, airline_name)
+            """
+        )
+        c.execute(
+            """
+            create table marts.dim_airport as
+            select * from (values (1, 'CDG', 'Paris CDG (CDG)', 'FR', true, 49.0, 2.55),
+                                  (2, 'FRA', 'Frankfurt (FRA)', 'DE', true, 50.03, 8.57))
+            t(airport_id, iata_code, airport_label, iso_country, has_scheduled_service,
+              latitude, longitude)
+            """
+        )
+
+    dbt = tmp_path / "dbt"
+    (dbt / "models" / "marts").mkdir(parents=True)
+    (dbt / "models" / "marts" / "_marts.yml").write_text(
+        """
+version: 2
+models:
+  - name: fct_aircraft_positions
+    description: >
+      Table de faits centrale. Grain : un aeronef observe a un instant donne.
+      POURQUOI CE GRAIN. Un long recit de conception que l'agent n'a pas a lire.
+    columns:
+      - name: flight_phase
+        description: Phase de vol deduite du taux de montee.
+""",
+        encoding="utf-8",
+    )
+    return base, dbt
+
+
+@pytest.fixture
 def state_vector() -> list:
     """Un vecteur d'etat OpenSky realiste (vol Air France au-dessus de Paris)."""
     return [

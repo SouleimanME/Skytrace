@@ -180,12 +180,18 @@ skytrace info
 skytrace dashboard
 ```
 
-Le tableau de bord se recharge périodiquement (réglable dans la barre
-latérale) et affiche un **bandeau de fraîcheur** : vert si le dernier relevé
+Le tableau de bord se recharge toutes les minutes et affiche un **bandeau de
+fraîcheur** : vert si le dernier relevé
 date de moins d'un cycle, rouge s'il remonte à plusieurs heures - auquel cas
 le planning Dagster est à l'arrêt et la série temporelle ne se remplit plus.
 
 Sur la carte, chaque appareil est une silhouette orientée selon son cap réel.
+Le **fond de carte** n'est pas une carte routière : terres, lacs, frontières et
+canevas des méridiens, dessinés par deck.gl à partir de Natural Earth (domaine
+public, `scripts/fond_de_carte.py`), aux couleurs du thème clair ou sombre, et
+servis par l'application elle-même : aucun serveur de tuiles tiers, donc ni
+quota ni panne extérieure. Les filtres (phase, constructeur, pays, compagnie)
+sont posés au-dessus de la carte qu'ils restreignent.
 **Un clic ouvre sa fiche** : photographie de l'appareil lui-même (Planespotters,
 appelée par adresse OACI 24 bits, donc la vraie machine et non une image
 générique du type), compagnie, immatriculation, modèle, année, altitude,

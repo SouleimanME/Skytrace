@@ -75,7 +75,7 @@ st.set_page_config(
     page_title="SkyTrace · radar ADS-B et copilote IA",
     page_icon=":material/flight:",
     layout="wide",
-    initial_sidebar_state="auto",
+    initial_sidebar_state="collapsed",
 )
 
 #: Les mêmes jetons que la feuille de style, côté Python. Plotly et deck.gl
@@ -101,12 +101,18 @@ TOKENS_CARTE = {
     "ok": "#2E7A4E",
     "warn": "#9A6514",
     "err": "#B3261E",
-    # Hors de la feuille de style : grille des graphes, fond du code, fond
-    # de carte (deck.gl et Plotly).
+    # Hors de la feuille de style : grille des graphes, fond du code.
     "grid": "#E1E6E5",
     "code_bg": "#E8ECE8",
     "plotly": "plotly_white",
-    "map_style": "carto-positron",
+    # Fond de carte, dessine par deck.gl et Plotly a partir de Natural Earth
+    # (voir `fond_de_carte`). Les couleurs d'une carte OACI : mer bleu pale,
+    # terre papier, trait de cote bleu, frontieres d'un mauve discret.
+    "eau": "#D5E2E8",
+    "terre": "#F8F9F5",
+    "cote": "#8FA9B8",
+    "frontiere": "#C4A6B8",
+    "canevas": "#BCCED7",
 }
 
 #: La CARTE DE NUIT : les memes encres sous l'eclairage d'un poste de
@@ -132,7 +138,11 @@ TOKENS_NUIT = {
     "grid": "#22303B",
     "code_bg": "#1A2833",
     "plotly": "plotly_dark",
-    "map_style": "carto-darkmatter",
+    "eau": "#09121A",
+    "terre": "#172530",
+    "cote": "#3A5A70",
+    "frontiere": "#4E4458",
+    "canevas": "#1B2C39",
 }
 
 
@@ -394,6 +404,7 @@ THEME_CSS = """
   --warn: #9A6514;
   --err:  #B3261E;
   --code-bg: #E8ECE8;
+  --eau: #D5E2E8;
 }
 
 /* ------------------------------------------------------------------ */
@@ -539,15 +550,47 @@ code{ font-family:'JetBrains Mono',monospace; }
 /* ------------------------------------------------------------------ */
 hr{ border:none; height:1px; background:var(--line); margin:var(--s-6) 0; }
 
-[data-testid="stSidebar"]{ background:var(--surface); border-right:1px solid var(--line); }
-/* Fond opaque sur le conteneur interne : un rafraichissement pendant
-   l'animation de repli superposait sinon l'ancien et le nouveau contenu. */
-[data-testid="stSidebar"] > div:first-child{ background:var(--surface); }
-[data-testid="stSidebar"] h2{ font-size:var(--t-md) !important; }
-[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p{ font-size:var(--t-xs); }
+/* Pas de barre laterale : filtres et reglages vivent pres de ce qu'ils
+   touchent. Le bouton de repli que Streamlit garde affiche est masque. */
+[data-testid="stSidebarCollapsedControl"], [data-testid="stExpandSidebarButton"]{ display:none; }
+
+/* -- Filtres du releve, au-dessus de la carte ---------------------------
+   Des pastilles a coins francs, comme les cases d'une legende de carte ;
+   la valeur choisie prend l'encre magenta de la donnee. Les listes longues
+   sont des champs soulignes, sans boite. */
+.st-key-filtres{ gap:var(--s-3); margin-bottom:var(--s-4); }
+.st-key-filtres [data-testid="stWidgetLabel"] p{
+  font-size:var(--t-xs); font-stretch:88%; color:var(--muted); font-weight:500;
+}
+.st-key-filtres button[data-variant="pills"]{
+  border-radius:2px; min-height:0; padding:3px 10px; font-size:var(--t-sm);
+  font-stretch:92%; background:transparent; border:1px solid var(--line-strong); color:var(--ink);
+}
+.st-key-filtres button[data-variant="pills"]:hover{ border-color:var(--ink); color:var(--ink); }
+.st-key-filtres button[data-variant="pills"][aria-checked="true"]{
+  background:var(--accent-soft); border-color:var(--accent); color:var(--accent); font-weight:600;
+}
+.st-key-filtres .react-aria-ComboBox > [role="group"]{
+  background:transparent; border:none; border-bottom:1px solid var(--line-strong);
+  border-radius:0; padding-left:0;
+}
+.st-key-filtres .react-aria-ComboBox > [role="group"]:hover,
+.st-key-filtres .react-aria-ComboBox > [role="group"]:focus-within{ border-bottom-color:var(--ink); }
+
+/* Actions secondaires ("Tout afficher", "Nouvelle conversation") : un lien
+   d'encre bleue, pas un bouton de plus a cote des filtres. */
+.st-key-filtres_raz .stButton > button, .st-key-copilote_raz .stButton > button{
+  background:transparent; border:none; padding:0; min-height:0; color:var(--ai);
+  font-weight:500; text-decoration:underline; text-underline-offset:3px;
+}
+.st-key-filtres_raz .stButton > button:hover, .st-key-copilote_raz .stButton > button:hover{ color:var(--accent); background:transparent; }
+
+.copilote-quota{ color:var(--muted); font-size:var(--t-sm); margin:0 0 var(--s-5); }
 
 [data-testid="stDataFrame"]{ border:1px solid var(--line); border-radius:var(--r); overflow:hidden; }
-[data-testid="stDeckGlJsonChart"]{ border:1px solid var(--ink); }
+/* La mer est le fond du conteneur, en CSS : elle bascule avec le theme a
+   l'instant meme, avant que deck.gl ne redessine les terres. */
+[data-testid="stDeckGlJsonChart"]{ border:1px solid var(--ink); background:var(--eau); }
 
 .stButton>button{
   background:var(--raised); border:1px solid var(--line-strong); color:var(--ink);
@@ -774,6 +817,7 @@ def _variables_css(tokens: dict[str, str], selecteur: str) -> str:
         "muted": "muted", "dim": "dim", "line": "line", "line-strong": "line_strong",
         "accent": "accent", "accent-soft": "accent_soft", "ai": "blue",
         "ok": "ok", "warn": "warn", "err": "err", "code-bg": "code_bg",
+        "eau": "eau",
     }  # fmt: skip
     lignes = [f"--{nom}:{tokens[cle]};" for nom, cle in correspondance.items()]
     if tokens is TOKENS_NUIT:
@@ -788,6 +832,81 @@ def inject_theme() -> None:
     nuit = _variables_css(TOKENS_NUIT, 'html[data-skytrace="dark"]')
     cache = ".st-key-sonde_theme{display:none}"
     st.markdown(f"<style>{THEME_CSS}{nuit}{cache}</style>", unsafe_allow_html=True)
+
+
+#: Adresse des couches du fond de carte, servies par Streamlit depuis
+#: `dashboard/static/carte` (`enableStaticServing`). Le navigateur les
+#: telecharge une fois et les garde en cache ; les envoyer dans la
+#: description de la carte les ferait repartir a chaque rafraichissement.
+FOND_URL = "app/static/carte"
+
+#: Zoom maximal : au-dela, le trait au 1:50 000 000 de Natural Earth devient
+#: grossier. Le zoom 7 montre deja une region et ses aeroports.
+FOND_ZOOM_MAX = 7
+
+
+def _rgb(teinte: str) -> list[int]:
+    return [int(teinte[i : i + 2], 16) for i in (1, 3, 5)]
+
+
+def _canevas(pas: int = 15) -> list[dict]:
+    """Meridiens et paralleles tous les `pas` degres, comme sur une carte."""
+    lignes = [{"path": [[lon, -80], [lon, 80]]} for lon in range(-180, 181, pas)]
+    lignes += [{"path": [[-180, lat], [180, lat]]} for lat in range(-75, 76, pas)]
+    return lignes
+
+
+def fond_de_carte() -> list[pdk.Layer]:
+    """Le fond du radar : terres, lacs, frontieres et canevas, sans tuiles.
+
+    Il remplace les tuiles de CARTO, faites d'OpenStreetMap : routes,
+    quartiers et parcs, utiles a un automobiliste et a personne qui regarde
+    des avions. Ce fond-ci est dessine par deck.gl a partir de Natural Earth
+    (domaine public), aux couleurs du theme, et ne depend d'aucun serveur de
+    tuiles tiers. La mer est le fond CSS du conteneur.
+    """
+    commun = {"pickable": False, "stroked": True}
+    return [
+        pdk.Layer(
+            "PathLayer",
+            data=_canevas(),
+            id="fond-canevas",
+            get_path="path",
+            get_color=_rgb(TOKENS["canevas"]),
+            width_min_pixels=1,
+            get_width=1,
+            pickable=False,
+        ),
+        pdk.Layer(
+            "GeoJsonLayer",
+            data=f"{FOND_URL}/terres.geojson",
+            id="fond-terres",
+            filled=True,
+            get_fill_color=_rgb(TOKENS["terre"]),
+            get_line_color=_rgb(TOKENS["cote"]),
+            line_width_min_pixels=1,
+            **commun,
+        ),
+        pdk.Layer(
+            "GeoJsonLayer",
+            data=f"{FOND_URL}/lacs.geojson",
+            id="fond-lacs",
+            filled=True,
+            get_fill_color=_rgb(TOKENS["eau"]),
+            get_line_color=_rgb(TOKENS["cote"]),
+            line_width_min_pixels=0.6,
+            **commun,
+        ),
+        pdk.Layer(
+            "GeoJsonLayer",
+            data=f"{FOND_URL}/frontieres.geojson",
+            id="fond-frontieres",
+            filled=False,
+            get_line_color=_rgb(TOKENS["frontiere"]),
+            line_width_min_pixels=0.8,
+            **commun,
+        ),
+    ]
 
 
 @st.cache_resource(show_spinner=False)
@@ -1374,59 +1493,14 @@ def render_hero() -> None:
     )
 
 
-def console_controls() -> tuple[bool, int]:
-    """Commandes de rafraichissement, propres a la page Radar.
-
-    Elles vivaient au niveau du script ; avec la navigation en pages, elles
-    seraient apparues aussi sur le copilote, ou un rechargement automatique
-    interromprait une analyse en cours.
-    """
-    with st.sidebar:
-        st.header("Actualisation")
-        auto_refresh = st.toggle(
-            "Rafraîchissement auto",
-            value=True,
-            help=(
-                "Recharge la page périodiquement. Le pipeline étant batch, de "
-                "nouvelles données n'apparaissent qu'après une exécution planifiée."
-            ),
-        )
-        # Deux familles d'intervalles : les courts (15 s à 5 min) servent au
-        # développement et à la surveillance rapprochée ; les longs (30 min à
-        # 24 h) correspondent à la cadence réelle de la collecte, au-delà de
-        # laquelle recharger plus souvent n'apporte aucune donnée nouvelle.
-        interval_choices = {
-            "15 s": 15,
-            "30 s": 30,
-            "1 min": 60,
-            "5 min": 300,
-            "30 min": 1800,
-            "60 min": 3600,
-            "6 h": 21600,
-            "12 h": 43200,
-            "24 h": 86400,
-        }
-        interval_label = st.selectbox(
-            "Intervalle",
-            options=list(interval_choices),
-            index=2,
-            disabled=not auto_refresh,
-            help=(
-                "Cadence de rechargement de la page. La collecte, elle, tourne "
-                "une fois par heure : au-delà, aucune donnée nouvelle n'arrive."
-            ),
-        )
-
-        if st.button("Recharger maintenant", width="stretch"):
-            st.cache_data.clear()
-            st.rerun()
-
-        st.divider()
-        st.caption(
-            f"Collecte planifiée {cadence_lisible(SCHEDULE_MINUTES)} "
-            "(GitHub Actions en production, Dagster en local)."
-        )
-    return auto_refresh, interval_choices[interval_label]
+#: Cadence de rafraichissement du radar. La collecte est horaire : recharger
+#: plus souvent n'apporte aucune donnee, mais une minute suffit pour qu'un
+#: releve tout juste publie apparaisse sans que le lecteur ait a recharger.
+#:
+#: Il y avait ici un panneau lateral (interrupteur, neuf intervalles de 15 s a
+#: 24 h, bouton de rechargement) : des reglages de developpeur, exposes au
+#: visiteur, qui encombraient l'ecran sans rien lui apprendre.
+RAFRAICHISSEMENT_S = 60
 
 
 # Construction INITIALE, indispensable avant la vérification d'état qui suit :
@@ -1475,69 +1549,104 @@ def active_filters() -> dict[str, str]:
     return st.session_state.setdefault("filters", {})
 
 
-def render_filter_panel() -> None:
-    """Panneau de filtres, dans la barre latérale.
+#: Libelle de la valeur "aucun filtre" dans les listes longues.
+TOUS = {"origin_country": "Tous les pays", "airline_name": "Toutes les compagnies"}
 
-    Pourquoi des listes déroulantes plutôt qu'un clic direct sur les graphes :
-    `st.plotly_chart(on_select=...)` ne reçoit d'événement que des traces que
-    Plotly sait rendre sélectionnables (nuages, barres via lasso ou rectangle).
-    Un camembert n'en fait pas partie - le clic n'émet rien, quel que soit le
-    `selection_mode`. Des widgets natifs sont donc le seul moyen fiable, et ils
-    ont l'avantage de montrer d'emblée les valeurs disponibles au lieu de
-    laisser deviner que le graphe est cliquable.
+
+def _options_de_filtre() -> dict[str, list[str]]:
+    """Valeurs proposees pour chaque dimension filtrable."""
+    options = load(
+        """
+        select
+            list_sort(list_distinct(list(flight_phase)))          as phases,
+            list_sort(list_distinct(list(origin_country)))        as pays
+        from marts.fct_aircraft_positions
+        where snapshot_at = (select max(snapshot_at) from marts.fct_aircraft_positions)
+        """
+    ).iloc[0]
+    makers = load(
+        "select manufacturer_group from marts.dim_aircraft "
+        "where manufacturer_group is not null "
+        "group by 1 order by manufacturer_group in ('Autre', 'Inconnu'), count(*) desc"
+    )["manufacturer_group"].tolist()
+    airlines = load(
+        "select airline_name, sum(distinct_aircraft) n "
+        "from marts.fct_airline_airport_activity where airline_name is not null "
+        "group by 1 order by n desc limit 40"
+    )["airline_name"].tolist()
+    choix = {
+        # Dans l'ordre de la legende de la carte, pas dans l'ordre alphabetique.
+        "flight_phase": sorted(
+            (v for v in options["phases"] if v is not None),
+            key=lambda v: list(PHASE_LABELS).index(v) if v in PHASE_LABELS else 99,
+        ),
+        "manufacturer_group": makers,
+        "origin_country": list(options["pays"]),
+        "airline_name": airlines,
+    }
+    return {k: [v for v in valeurs if v is not None] for k, valeurs in choix.items()}
+
+
+def render_filters() -> None:
+    """Filtres du dernier releve, poses au-dessus de la carte qu'ils restreignent.
+
+    Ils vivaient dans la barre laterale, en quatre listes deroulantes
+    identiques ouvertes sur "(tous)" : il fallait ouvrir chaque liste pour
+    savoir ce qu'elle contenait. Les dimensions courtes (cinq phases, sept
+    constructeurs) sont desormais des pastilles, toutes visibles d'un coup ;
+    les longues (pays, compagnies) restent des listes, vides tant que rien
+    n'est choisi. Rien de choisi veut dire tout : pas de valeur "(tous)".
+
+    Pourquoi pas un clic sur les graphes : `st.plotly_chart(on_select=...)`
+    ne recoit rien d'un camembert, quel que soit le `selection_mode`.
     """
-    with st.sidebar:
-        st.divider()
-        st.header("Filtres")
+    filters = active_filters()
+    choix = _options_de_filtre()
 
-        options = load(
-            """
-            select
-                list_sort(list_distinct(list(flight_phase)))          as phases,
-                list_sort(list_distinct(list(origin_country)))        as pays
-            from marts.fct_aircraft_positions
-            where snapshot_at = (select max(snapshot_at) from marts.fct_aircraft_positions)
-            """
-        ).iloc[0]
-        makers = load(
-            "select distinct manufacturer_group from marts.dim_aircraft "
-            "where manufacturer_group is not null order by 1"
-        )["manufacturer_group"].tolist()
-        airlines = load(
-            "select airline_name, sum(distinct_aircraft) n "
-            "from marts.fct_airline_airport_activity where airline_name is not null "
-            "group by 1 order by n desc limit 40"
-        )["airline_name"].tolist()
+    def lire(dimension: str) -> None:
+        valeur = st.session_state.get(f"filter_{dimension}")
+        if valeur is None:
+            filters.pop(dimension, None)
+        else:
+            filters[dimension] = valeur
 
-        filters = active_filters()
-        choices = {
-            "flight_phase": list(options["phases"]),
-            "manufacturer_group": makers,
-            "origin_country": list(options["pays"]),
-            "airline_name": airlines,
-        }
+    with st.container(key="filtres"):
+        courtes = st.columns([5, 7], gap="large")
+        for colonne, dimension in zip(courtes, ("flight_phase", "manufacturer_group"), strict=True):
+            with colonne:
+                st.pills(
+                    FILTER_LABELS[dimension],
+                    options=choix[dimension],
+                    selection_mode="single",
+                    default=filters.get(dimension)
+                    if filters.get(dimension) in choix[dimension]
+                    else None,
+                    format_func=phase_label,
+                    key=f"filter_{dimension}",
+                )
+                lire(dimension)
 
-        for dimension, values in choices.items():
-            values = [v for v in values if v is not None]
-            current = filters.get(dimension)
-            index = values.index(current) + 1 if current in values else 0
-            chosen = st.selectbox(
-                FILTER_LABELS[dimension],
-                options=["(tous)", *values],
-                index=index,
-                key=f"filter_{dimension}",
-                format_func=phase_label,
-            )
-            if chosen == "(tous)":
-                filters.pop(dimension, None)
-            else:
-                filters[dimension] = chosen
-
-        if filters and st.button("Réinitialiser les filtres", width="stretch"):
-            for dimension in list(choices):
-                st.session_state[f"filter_{dimension}"] = "(tous)"
-            st.session_state["filters"] = {}
-            st.rerun()
+        longues = st.columns([5, 5, 2], gap="large", vertical_alignment="bottom")
+        for colonne, dimension in zip(longues[:2], ("origin_country", "airline_name"), strict=True):
+            with colonne:
+                courant = filters.get(dimension)
+                st.selectbox(
+                    FILTER_LABELS[dimension],
+                    options=choix[dimension],
+                    index=choix[dimension].index(courant) if courant in choix[dimension] else None,
+                    placeholder=TOUS[dimension],
+                    key=f"filter_{dimension}",
+                )
+                lire(dimension)
+        with longues[2]:
+            if filters and st.button("Tout afficher", type="tertiary", key="filtres_raz"):
+                # Effacer les cles plutot que d'y ecrire None : les widgets
+                # repartent de leur valeur par defaut, sans l'avertissement
+                # de Streamlit sur une valeur fixee a la fois des deux facons.
+                for dimension in FILTER_LABELS:
+                    st.session_state.pop(f"filter_{dimension}", None)
+                filters.clear()
+                st.rerun(scope="fragment")
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -1997,23 +2106,6 @@ def apply_filters(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
-def render_filter_bar() -> None:
-    """Rappelle les filtres actifs et permet de les lever."""
-    filters = active_filters()
-    if not filters:
-        st.caption(
-            "Astuce : les filtres de la barre latérale (phase, constructeur, "
-            "pays, compagnie) restreignent la carte et les indicateurs du "
-            "dernier relevé."
-        )
-        return
-
-    resume = " · ".join(
-        f"{FILTER_LABELS.get(k, k)} : **{phase_label(v)}**" for k, v in filters.items()
-    )
-    st.markdown(f"Filtres actifs : {resume}")
-
-
 # ---------------------------------------------------------------------------
 # Rendu
 # ---------------------------------------------------------------------------
@@ -2118,9 +2210,8 @@ def render_radar() -> None:
           and is_position_stale
         """
     ).iloc[0]["n"]
+    render_filters()
     latest = apply_filters(latest_all)
-
-    render_filter_bar()
 
     map_column, phase_column = st.columns([3, 1])
 
@@ -2225,13 +2316,16 @@ def render_radar() -> None:
             # `on_select` rend le calque cliquable : contrairement aux
             # camemberts Plotly, deck.gl expose bien l'objet sélectionné.
             deck = pdk.Deck(
-                layers=[layer],
+                layers=[*fond_de_carte(), layer],
                 initial_view_state=pdk.ViewState(
                     latitude=float(plotted["latitude"].median()),
                     longitude=float(plotted["longitude"].median()),
-                    zoom=zoom,
+                    zoom=min(zoom, FOND_ZOOM_MAX),
+                    max_zoom=FOND_ZOOM_MAX,
                 ),
-                map_style=pdk.map_styles.CARTO_DARK if NUIT else pdk.map_styles.CARTO_LIGHT,
+                # Style VIDE plutot que None : avec None, Streamlit remet les
+                # tuiles de CARTO. Le fond est fait des calques ci-dessus.
+                map_style=f"{FOND_URL}/style.json",
                 tooltip={
                     "html": (
                         "<b>{callsign}</b><br/>{origin_country}"
@@ -3803,13 +3897,9 @@ def render_briefing_card(snapshot_key: str) -> None:
 
 def page_radar() -> None:
     render_hero()
-    auto_refresh, interval_seconds = console_controls()
-    # Le panneau de filtres interroge l'entrepôt pour proposer les valeurs
-    # existantes : il ne peut donc être construit qu'une fois celui-ci prêt.
-    # Il vit hors du fragment pour qu'un changement de filtre rejoue la page
-    # entière et non le seul bloc de rendu.
-    render_filter_panel()
-    st.fragment(run_every=interval_seconds if auto_refresh else None)(render)()
+    # Les filtres sont DANS le fragment, au-dessus de la carte : en changer
+    # ne rejoue que ce bloc, et tout ce qu'ils restreignent s'y trouve.
+    st.fragment(run_every=RAFRAICHISSEMENT_S)(render)()
 
 
 def page_copilot() -> None:

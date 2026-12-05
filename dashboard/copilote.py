@@ -133,15 +133,38 @@ def figure_for(artifact: Artifact, theme: Theme):
 
     if genre == "map":
         survol = [c for c in frame.columns if c not in {"latitude", "longitude"}][:4]
-        fig = px.scatter_map(
+        # Carte GEOGRAPHIQUE de Plotly plutot qu'une carte a tuiles : meme
+        # fond que le radar (Natural Earth, couleurs du theme, canevas tous
+        # les 15 degres), cadree sur les points, et sans serveur de tuiles.
+        t = theme.tokens
+        fig = px.scatter_geo(
             frame,
             lat="latitude",
             lon="longitude",
             color=couleur,
             hover_data=survol,
-            zoom=1.2,
-            map_style=theme.tokens["map_style"],
+            projection="natural earth",
             color_discrete_sequence=palette,
+        )
+        canevas = {"showgrid": True, "gridcolor": t["canevas"], "gridwidth": 0.6, "dtick": 15}
+        fig.update_geos(
+            fitbounds="locations",
+            resolution=50,
+            showframe=False,
+            bgcolor="rgba(0,0,0,0)",
+            showocean=True,
+            oceancolor=t["eau"],
+            showland=True,
+            landcolor=t["terre"],
+            showlakes=True,
+            lakecolor=t["eau"],
+            coastlinecolor=t["cote"],
+            coastlinewidth=0.8,
+            showcountries=True,
+            countrycolor=t["frontiere"],
+            countrywidth=0.6,
+            lataxis=canevas,
+            lonaxis=canevas,
         )
         fig.update_traces(marker={"size": 8, "opacity": 0.85})
         theme.style_fig(fig, height=420)
@@ -368,22 +391,25 @@ def page_copilot(database: Path, dbt_dir: Path, theme: Theme) -> None:
         unsafe_allow_html=True,
     )
 
-    with st.sidebar:
-        st.header("Copilote")
-        if st.button("Nouvelle conversation", width="stretch", disabled=not turns):
+    # Quota, modele et remise a zero sous le titre, et non dans une barre
+    # laterale : ce sont des informations sur la conversation, lues avec elle.
+    restantes = max(0, SESSION_LIMIT - len(turns))
+    pluriel = "s" if restantes > 1 else ""
+    modele = html.escape(os.environ.get("SKYTRACE_AGENT_MODEL", "claude-opus-5-5"))
+    effort = html.escape(os.environ.get("SKYTRACE_AGENT_EFFORT", "medium"))
+    infos, action = st.columns([5, 1], vertical_alignment="center")
+    with infos:
+        st.markdown(
+            f'<p class="copilote-quota">{restantes} question{pluriel} restante{pluriel} '
+            f"dans cette session, {daily_quota().remaining()} aujourd'hui sur la démo. "
+            f"Modèle <code>{modele}</code>, effort <code>{effort}</code>.</p>",
+            unsafe_allow_html=True,
+        )
+    with action:
+        if turns and st.button("Nouvelle conversation", type="tertiary", key="copilote_raz"):
             for cle in ("copilot_turns", "copilot_messages"):
                 st.session_state.pop(cle, None)
             st.rerun()
-        restantes = max(0, SESSION_LIMIT - len(turns))
-        st.caption(
-            f"{restantes} question{'s' if restantes > 1 else ''} restante"
-            f"{'s' if restantes > 1 else ''} dans cette session, "
-            f"{daily_quota().remaining()} aujourd'hui sur la démo."
-        )
-        st.caption(
-            f"Modèle `{os.environ.get('SKYTRACE_AGENT_MODEL', 'claude-opus-5-5')}`, "
-            f"effort `{os.environ.get('SKYTRACE_AGENT_EFFORT', 'medium')}`."
-        )
 
     if not actif:
         st.markdown(
@@ -579,7 +605,7 @@ ARCHITECTURE_SVG = """
   <path class="l" d="M720 80 L758 80"/>
   <path class="l-ia" d="M720 178 L758 178"/>
   <path class="l-ia" d="M720 248 C740 248 740 274 758 274"/>
-  <path class="l-ia" d="M720 264 C900 348 980 338 1004 308"/>
+  <path class="l-ia" d="M720 278 H734 Q742 278 742 286 V318 Q742 326 750 326 H997 Q1005 326 1005 318 V308"/>
 
   <line class="rule" x1="20" y1="350" x2="1080" y2="350"/>
   <text class="k" x="20" y="376">Garanties communes</text>

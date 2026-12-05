@@ -13,6 +13,9 @@
 [server]
 headless = true
 port = 8501
+# Sert dashboard/static/ sous /app/static : le fond de carte du radar
+# (dashboard/static/carte), telecharge une fois puis garde en cache.
+enableStaticServing = true
 
 [browser]
 gatherUsageStats = false

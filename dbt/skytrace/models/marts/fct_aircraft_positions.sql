@@ -21,6 +21,17 @@
 
     Pour tout reconstruire de zero : `dbt run --full-refresh`.
 
+    LA PREMIERE CONSTRUCTION LIT TOUT L'HISTORIQUE EN UNE INSTRUCTION. Mesure
+    en septembre 2026 sur 11,8 millions de lignes : 4,4 Go de pic pour ce
+    seul modele, et un echec `Out of Memory` des que DuckDB est plafonne a
+    3 Go, meme avec le debordement sur disque. Le besoin croit avec la
+    retention (180 jours), donc sans limite. Sur un conteneur neuf, c'est ce
+    qui se produit a chaque deploiement.
+
+    D'ou la variable `snapshot_limite` : `skytrace.warehouse.tranches`
+    construit la table par tranches de quelques jours, et la memoire ne
+    depend plus que de la tranche. Sans variable, rien ne change.
+
     AJOUTER UNE COLONNE ICI DEMANDE UNE RECONSTRUCTION COMPLETE. La lecon a
     ete apprise en production. `on_schema_change = 'append_new_columns'`
     ajoute bien la colonne a la table existante, mais laisse a NULL toutes
@@ -41,12 +52,27 @@ with positions as (
 
     select * from {{ ref('int_positions_deduplicated') }}
 
-    {% if is_incremental() %}
+    where true
+    {% if is_incremental() and execute %}
     -- Ne relire que ce qui est arrive depuis le dernier chargement.
-    where snapshot_at > (
-        select coalesce(max(snapshot_at), '1970-01-01'::timestamptz)
-        from {{ this }}
-    )
+    --
+    -- LA BORNE EST UN LITTERAL, calcule ici, et non une sous-requete. Avec
+    -- `snapshot_at > (select max(snapshot_at) from {{ this }})`, DuckDB ne
+    -- peut pas descendre le filtre sous la fenetre de deduplication : la
+    -- comparaison porte sur une valeur inconnue a l'optimisation. Chaque
+    -- execution incrementale faisait alors passer l'historique ENTIER dans
+    -- `row_number()`, ce qui est exactement ce que le mode incremental devait
+    -- eviter. Avec un litteral, le filtre est applique a la lecture.
+    {% set dernier = run_query(
+        "select coalesce(max(snapshot_at), timestamptz '1970-01-01') from " ~ this
+    ).columns[0].values()[0] %}
+    and snapshot_at > timestamptz '{{ dernier.isoformat() }}'
+    {% endif %}
+    {% if var('snapshot_limite', none) %}
+    -- Borne haute EXCLUE, facultative : sert a construire la table par
+    -- tranches quand l'historique entier ne tient pas en memoire (voir la
+    -- note ci-dessous).
+    and snapshot_at < timestamptz '{{ var("snapshot_limite") }}'
     {% endif %}
 
 ),

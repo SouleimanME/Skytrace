@@ -23,6 +23,21 @@ with source as (
 
     select * from {{ source('raw', 'opensky_states') }}
 
+    -- Bornes de lecture, facultatives, pour construire la table de faits par
+    -- tranches (voir src/skytrace/warehouse/tranches.py). Elles portent sur
+    -- `ingest_date`, colonne de PARTITION Hive : DuckDB n'ouvre alors que les
+    -- fichiers concernes au lieu de filtrer apres les avoir tous lus.
+    --
+    -- Sans variable, aucune clause n'est ajoutee : le comportement est celui
+    -- de toujours, y compris pour les tests qui lisent tout l'historique.
+    {% set lac_debut = var('lac_debut', none) %}
+    {% set lac_fin = var('lac_fin', none) %}
+    {% if lac_debut or lac_fin %}
+    where true
+    {% if lac_debut %} and cast(ingest_date as date) >= date '{{ lac_debut }}' {% endif %}
+    {% if lac_fin %} and cast(ingest_date as date) <= date '{{ lac_fin }}' {% endif %}
+    {% endif %}
+
 ),
 
 cleaned as (

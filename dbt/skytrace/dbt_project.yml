@@ -23,6 +23,10 @@ vars:
   # Altitude (m) sous laquelle un aeronef est en phase d'approche/decollage.
   approach_altitude_m: 1200
 
+# Voir macros/plafond_memoire.sql : sans variable d'environnement, ne fait rien.
+on-run-start:
+  - "{{ plafond_memoire() }}"
+
 models:
   skytrace:
     +persist_docs:

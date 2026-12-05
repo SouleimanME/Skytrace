@@ -62,6 +62,7 @@ for _key in (
     except Exception:  # noqa: BLE001 - pas de fichier secrets en local : sans effet
         break
 
+from skytrace import routes  # noqa: E402
 from skytrace.config import get_settings  # noqa: E402
 from skytrace.logging_conf import get_logger  # noqa: E402
 from skytrace.photos import fetch_photo, looks_military  # noqa: E402
@@ -326,7 +327,7 @@ PHASE_RGB = {
 #: zoom). Volontairement petite : en vue monde, 8 000 appareils se recouvrent
 #: dès que l'icône dépasse une dizaine de pixels, et la carte devient une
 #: tache illisible. Le détail se lit en zoomant.
-AIRCRAFT_ICON_SIZE = 9
+AIRCRAFT_ICON_SIZE = 11
 
 #: Valeurs qui signalent une absence de donnée. La fiche détaillée ne
 #: consacre pas une ligne à dire qu'elle ne sait pas : elle omet la ligne.
@@ -579,11 +580,26 @@ hr{ border:none; height:1px; background:var(--line); margin:var(--s-6) 0; }
 
 /* Actions secondaires ("Tout afficher", "Nouvelle conversation") : un lien
    d'encre bleue, pas un bouton de plus a cote des filtres. */
-.st-key-filtres_raz .stButton > button, .st-key-copilote_raz .stButton > button{
+.st-key-filtres_raz .stButton > button, .st-key-copilote_raz .stButton > button,
+.st-key-fiche_fermer .stButton > button{
   background:transparent; border:none; padding:0; min-height:0; color:var(--ai);
   font-weight:500; text-decoration:underline; text-underline-offset:3px;
 }
-.st-key-filtres_raz .stButton > button:hover, .st-key-copilote_raz .stButton > button:hover{ color:var(--accent); background:transparent; }
+.st-key-filtres_raz .stButton > button:hover, .st-key-copilote_raz .stButton > button:hover,
+.st-key-fiche_fermer .stButton > button:hover{ color:var(--accent); background:transparent; }
+
+/* Depart et arrivee dans la fiche : deux codes d'aeroport et, entre eux,
+   le trajet, trait plein pour la part parcourue, l'avion en losange. */
+.itineraire{ display:flex; align-items:center; gap:var(--s-3); margin:var(--s-2) 0 var(--s-1); }
+.itineraire .bout{ display:flex; flex-direction:column; min-width:0; }
+.itineraire .bout.arrivee{ text-align:right; }
+.itineraire .bout b{ font-size:var(--t-lg); font-stretch:112%; color:var(--ink); line-height:1.1; }
+.itineraire .bout span{ font-size:var(--t-xs); color:var(--muted); white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis; max-width:16ch; }
+.itineraire .trajet{ position:relative; flex:1; height:2px; background:var(--line-strong); }
+.itineraire .trajet span{ position:absolute; left:0; top:0; height:2px; background:var(--accent); }
+.itineraire .trajet i{ position:absolute; top:50%; width:9px; height:9px; background:var(--accent);
+  transform:translate(-50%,-50%) rotate(45deg); }
 
 .copilote-quota{ color:var(--muted); font-size:var(--t-sm); margin:0 0 var(--s-5); }
 
@@ -1587,7 +1603,7 @@ def _options_de_filtre() -> dict[str, list[str]]:
     return {k: [v for v in valeurs if v is not None] for k, valeurs in choix.items()}
 
 
-def render_filters() -> None:
+def render_filters(positions: pd.DataFrame) -> None:
     """Filtres du dernier releve, poses au-dessus de la carte qu'ils restreignent.
 
     Ils vivaient dans la barre laterale, en quatre listes deroulantes
@@ -1626,7 +1642,7 @@ def render_filters() -> None:
                 )
                 lire(dimension)
 
-        longues = st.columns([5, 5, 2], gap="large", vertical_alignment="bottom")
+        longues = st.columns(3, gap="large", vertical_alignment="bottom")
         for colonne, dimension in zip(longues[:2], ("origin_country", "airline_name"), strict=True):
             with colonne:
                 courant = filters.get(dimension)
@@ -1639,14 +1655,46 @@ def render_filters() -> None:
                 )
                 lire(dimension)
         with longues[2]:
-            if filters and st.button("Tout afficher", type="tertiary", key="filtres_raz"):
-                # Effacer les cles plutot que d'y ecrire None : les widgets
-                # repartent de leur valeur par defaut, sans l'avertissement
-                # de Streamlit sur une valeur fixee a la fois des deux facons.
-                for dimension in FILTER_LABELS:
-                    st.session_state.pop(f"filter_{dimension}", None)
-                filters.clear()
-                st.rerun(scope="fragment")
+            render_recherche_vol(apply_filters(positions))
+        if filters and st.button("Tout afficher", type="tertiary", key="filtres_raz"):
+            # Effacer les cles plutot que d'y ecrire None : les widgets
+            # repartent de leur valeur par defaut, sans l'avertissement
+            # de Streamlit sur une valeur fixee a la fois des deux facons.
+            for dimension in FILTER_LABELS:
+                st.session_state.pop(f"filter_{dimension}", None)
+            filters.clear()
+            st.rerun(scope="fragment")
+
+
+def render_recherche_vol(positions: pd.DataFrame) -> None:
+    """Champ "Trouver un vol" : ouvre la fiche d'un appareil par son indicatif.
+
+    Viser une silhouette de onze pixels parmi neuf mille reste un exercice
+    d'adresse, surtout sur l'Europe ou l'Amerique du Nord. Taper "AFR4"
+    puis choisir AFR470 ouvre la meme fiche, sans viser.
+    """
+    indicatifs = positions.dropna(subset=["callsign"])
+    indicatifs = indicatifs[indicatifs["callsign"].str.strip() != ""]
+    par_indicatif = dict(
+        zip(indicatifs["callsign"].str.strip(), indicatifs["aircraft_icao24"], strict=True)
+    )
+
+    def choisir() -> None:
+        # Rappel AVANT le script : on y retient l'appareil, puis on vide le
+        # champ, qui redevient pret pour une autre recherche.
+        icao = par_indicatif.get(st.session_state.get("recherche_vol"))
+        if icao:
+            st.session_state["avion_choisi"] = icao
+        st.session_state["recherche_vol"] = None
+
+    st.selectbox(
+        "Trouver un vol",
+        options=sorted(par_indicatif),
+        index=None,
+        placeholder="Indicatif, par exemple AFR470",
+        key="recherche_vol",
+        on_change=choisir,
+    )
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -1747,36 +1795,208 @@ def _picked_aircraft(selection) -> dict | None:
     return None
 
 
-def render_aircraft_card(selection, positions: pd.DataFrame) -> None:
-    """Fiche détaillée de l'appareil sélectionné sur la carte.
+def avion_choisi(cle_carte: str, positions: pd.DataFrame) -> dict | None:
+    """Appareil dont la fiche est ouverte : dernier clic sur la carte, ou recherche.
 
-    Rien ne s'affiche tant qu'aucun appareil n'est cliqué : la fiche est un
-    approfondissement, pas un élément permanent qui occuperait la page.
-
-    Streamlit conserve l'objet tel qu'il était AU MOMENT du clic. On le
-    rafraîchit donc depuis le dernier relevé : sans cela, altitude et vitesse
-    resteraient figées à la valeur du clic alors que la page, elle, continue
-    de se recharger.
+    L'appareil choisi est retenu par son adresse OACI, hors du composant :
+    la fiche survit ainsi au rafraichissement de la minute suivante, qui
+    remplace la carte (nouvelle cle, donc selection vide). Seul un clic sur
+    CETTE carte la modifie : sur un appareil, il ouvre sa fiche ; dans le
+    vide, il la ferme. La recherche par indicatif ecrit au meme endroit.
     """
-    aircraft = _picked_aircraft(selection)
+    etat = st.session_state
+    pick = _picked_aircraft(etat.get(cle_carte))
+    icao_carte = pick.get("aircraft_icao24") if pick else None
+    precedent = etat.get("_clic_carte")
+    if precedent is None or precedent[0] != cle_carte:
+        etat["_clic_carte"] = (cle_carte, icao_carte)
+        if icao_carte:
+            etat["avion_choisi"] = icao_carte
+    elif precedent[1] != icao_carte:
+        etat["_clic_carte"] = (cle_carte, icao_carte)
+        etat["avion_choisi"] = icao_carte
+
+    icao = etat.get("avion_choisi")
+    ligne = positions.loc[positions["aircraft_icao24"] == icao] if icao else positions.iloc[0:0]
+    if ligne.empty:
+        return None
+    # Une colonne vide devient NaN en sortie de pandas, et NaN est "vrai" au
+    # sens booleen : sans cette normalisation, `airline or operator` rendrait
+    # le NaN et la fiche afficherait "nan" comme nom de compagnie.
+    return {
+        cle: None if isinstance(val, float) and pd.isna(val) else val
+        for cle, val in ligne.iloc[0].to_dict().items()
+    }
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def itineraire(indicatif: str) -> routes.Itineraire | None:
+    """Itineraire publie pour un indicatif, garde six heures : une ligne
+    reguliere ne change pas d'un releve a l'autre."""
+    return routes.fetch_route(indicatif)
+
+
+def itineraire_de(avion: dict | None) -> tuple[routes.Itineraire | None, bool]:
+    """Itineraire publie de l'appareil, et s'il passe par sa position observee."""
+    if not avion or routes.indicatif_valide(avion.get("callsign")) is None:
+        return None, False
+    trajet = itineraire(routes.indicatif_valide(avion["callsign"]))
+    if trajet is None:
+        return None, False
+    return trajet, routes.est_coherent(trajet, avion["latitude"], avion["longitude"])
+
+
+def calques_selection(avion: dict | None, trajet, coherent: bool) -> tuple[list, list]:
+    """Calques de l'appareil choisi : (sous les avions, au-dessus des avions).
+
+    Sous les avions, l'itineraire sur le grand cercle : la partie deja
+    parcourue en trait plein, le reste plus pale, et les deux aeroports
+    nommes par leur code. Au-dessus, un cercle autour de l'appareil, pour le
+    retrouver parmi les autres. Un itineraire incoherent avec la position
+    n'est pas dessine (voir `routes.est_coherent`).
+    """
+    if not avion:
+        return [], []
+    lat, lon = float(avion["latitude"]), float(avion["longitude"])
+    accent = _rgb(TOKENS["accent"])
+    dessous: list = []
+    if trajet is not None and coherent:
+        d, a = trajet.depart, trajet.arrivee
+        fait = routes.grand_cercle(d.latitude, d.longitude, lat, lon)
+        reste = routes.grand_cercle(lat, lon, a.latitude, a.longitude)
+        # Le reste repart de la position, dont la longitude a pu etre
+        # "deroulee" dans le premier trace : on l'aligne pour rester continu.
+        decalage = fait[-1][0] - reste[0][0]
+        reste = [[x + decalage, y] for x, y in reste]
+        bouts = [
+            {"position": fait[0], "code": d.code},
+            {"position": reste[-1], "code": a.code},
+        ]
+        dessous = [
+            pdk.Layer(
+                "PathLayer",
+                data=[{"path": reste}],
+                id="itineraire-reste",
+                get_path="path",
+                get_color=[*accent, 90],
+                width_min_pixels=2,
+                get_width=2,
+            ),
+            pdk.Layer(
+                "PathLayer",
+                data=[{"path": fait}],
+                id="itineraire-fait",
+                get_path="path",
+                get_color=[*accent, 230],
+                width_min_pixels=2.5,
+                get_width=2,
+            ),
+            pdk.Layer(
+                "ScatterplotLayer",
+                data=bouts,
+                id="itineraire-aeroports",
+                get_position="position",
+                get_fill_color=_rgb(TOKENS["raised"]),
+                get_line_color=accent,
+                stroked=True,
+                filled=True,
+                get_radius=1,
+                radius_min_pixels=5,
+                line_width_min_pixels=2,
+            ),
+            pdk.Layer(
+                "TextLayer",
+                data=bouts,
+                id="itineraire-codes",
+                get_position="position",
+                get_text="code",
+                get_color=_rgb(TOKENS["text"]),
+                get_size=14,
+                font_family=PdkString("Archivo, sans-serif"),
+                font_weight=700,
+                get_pixel_offset=[0, -16],
+                outline_width=3,
+                outline_color=_rgb(TOKENS["bg"]),
+                font_settings={"sdf": True},
+            ),
+        ]
+    dessus = [
+        pdk.Layer(
+            "ScatterplotLayer",
+            data=[{"position": [lon, lat]}],
+            id="avion-choisi",
+            get_position="position",
+            get_line_color=_rgb(TOKENS["text"]),
+            stroked=True,
+            filled=False,
+            get_radius=1,
+            radius_min_pixels=13,
+            line_width_min_pixels=2,
+        )
+    ]
+    return dessous, dessus
+
+
+def cadrage_selection(avion: dict | None, trajet, coherent: bool, plancher: float) -> dict | None:
+    """Vue centree sur le vol choisi : tout son itineraire, ou l'appareil seul.
+
+    Sans ce recadrage, choisir AFR283 depuis la recherche dessinait
+    Paris-Tokyo hors du cadre, la carte restant centree sur les Ameriques.
+    """
+    if not avion:
+        return None
+    lat, lon = float(avion["latitude"]), float(avion["longitude"])
+    if trajet is None or not coherent:
+        return {"latitude": lat, "longitude": lon, "zoom": 5.0}
+    d, a = trajet.depart, trajet.arrivee
+    points = routes.grand_cercle(d.latitude, d.longitude, a.latitude, a.longitude)
+    lons, lats = [x for x, _ in points], [y for _, y in points]
+    span = max(max(lats) - min(lats), (max(lons) - min(lons)) / 1.8, 1.0)
+    return {
+        "latitude": (max(lats) + min(lats)) / 2,
+        "longitude": (max(lons) + min(lons)) / 2,
+        "zoom": max(plancher, min(FOND_ZOOM_MAX, 6.6 - math.log2(span))),
+    }
+
+
+def _html_itineraire(avion: dict, trajet, coherent: bool) -> str | None:
+    """Bandeau depart / arrivee de la fiche, avec l'avancement du vol."""
+    if trajet is None:
+        return None
+    d, a = trajet.depart, trajet.arrivee
+    e = html.escape
+
+    def bout(aeroport, cote: str) -> str:
+        lieu = aeroport.ville or aeroport.nom
+        return (
+            f'<div class="bout {cote}"><b>{e(aeroport.code)}</b>'
+            f'<span title="{e(aeroport.nom)}">{e(lieu)}</span></div>'
+        )
+
+    if not coherent:
+        return None
+    part = routes.avancement(trajet, avion["latitude"], avion["longitude"])
+    pct = round(100 * part)
+    return (
+        '<div class="itineraire">'
+        + bout(d, "depart")
+        + f'<div class="trajet" role="img" aria-label="{pct} % du trajet parcouru">'
+        f'<span style="width:{pct}%"></span><i style="left:{pct}%"></i></div>'
+        + bout(a, "arrivee")
+        + "</div>"
+    )
+
+
+def render_aircraft_card(aircraft: dict | None, trajet=None, coherent: bool = False) -> None:
+    """Fiche detaillee de l'appareil choisi (clic sur la carte ou recherche).
+
+    Rien ne s'affiche tant qu'aucun appareil n'est choisi : la fiche est un
+    approfondissement, pas un element permanent qui occuperait la page.
+    `aircraft` est la ligne du DERNIER releve (voir `avion_choisi`) : altitude
+    et vitesse suivent le rafraichissement au lieu de rester figees au clic.
+    """
     if not aircraft:
         return
-
-    current = positions.loc[positions["aircraft_icao24"] == aircraft.get("aircraft_icao24")]
-    if current.empty:
-        # Sélection devenue caduque : le calque ne transporte que de quoi
-        # dessiner et survoler, donc sans la ligne correspondante il n'y a
-        # rien d'honnête à afficher.
-        return
-    aircraft = current.iloc[0].to_dict()
-
-    # Une colonne vide devient NaN en sortie de pandas, et NaN est "vrai" au
-    # sens booléen : sans cette normalisation, `airline or operator` renverrait
-    # le NaN et la fiche afficherait "nan" comme nom de compagnie.
-    aircraft = {
-        key: None if isinstance(val, float) and pd.isna(val) else val
-        for key, val in aircraft.items()
-    }
 
     def value(key: str, fallback: str = "-") -> str:
         raw = aircraft.get(key)
@@ -1854,6 +2074,26 @@ def render_aircraft_card(selection, positions: pd.DataFrame) -> None:
             f"<div style='color:var(--muted);margin-bottom:var(--s-3)'>{subtitle}</div>",
             unsafe_allow_html=True,
         )
+        bandeau = _html_itineraire(aircraft, trajet, coherent)
+        if bandeau:
+            st.markdown(bandeau, unsafe_allow_html=True)
+            st.caption(
+                f"Itinéraire publié pour l'indicatif {html.escape(trajet.indicatif)} "
+                "([adsbdb](https://www.adsbdb.com)), vérifié : il passe par la position "
+                "observée. Le signal ADS-B ne transporte ni départ ni destination."
+            )
+        elif trajet is not None:
+            st.caption(
+                f"L'itinéraire publié pour cet indicatif ({html.escape(trajet.depart.code)} "
+                f"vers {html.escape(trajet.arrivee.code)}) ne passe pas par la position "
+                "observée : indicatif réaffecté ou base en retard. Il n'est pas affiché."
+            )
+        else:
+            st.caption(
+                "Départ et destination inconnus : le signal ADS-B ne les transporte pas, "
+                "et aucun itinéraire n'est publié pour cet indicatif (vol privé, "
+                "militaire, ou indicatif non référencé)."
+            )
 
         left, middle, right = st.columns(3)
         left.metric("Immatriculation", value("registration"))
@@ -1884,6 +2124,9 @@ def render_aircraft_card(selection, positions: pd.DataFrame) -> None:
 
     if icao24:
         render_history(icao24)
+    if st.button("Fermer la fiche", type="tertiary", key="fiche_fermer"):
+        st.session_state["avion_choisi"] = None
+        st.rerun(scope="fragment")
 
 
 #: Ce que chaque code de detresse signifie, et la couleur qui va avec.
@@ -2210,7 +2453,7 @@ def render_radar() -> None:
           and is_position_stale
         """
     ).iloc[0]["n"]
-    render_filters()
+    render_filters(latest_all)
     latest = apply_filters(latest_all)
 
     map_column, phase_column = st.columns([3, 1])
@@ -2284,6 +2527,13 @@ def render_radar() -> None:
             # inexistante, d'où un dimensionnement aberrant. Les unités en
             # pixels étant déjà le défaut de deck.gl, on ne les précise pas ;
             # seules des valeurs NUMÉRIQUES sont passées ici.
+            # L'appareil choisi et son itineraire sont connus AVANT de
+            # construire la carte : l'itineraire s'y dessine.
+            cle_carte = f"carte_{selection_scope(latest)}"
+            avion = avion_choisi(cle_carte, latest)
+            trajet, coherent = itineraire_de(avion)
+            dessous, dessus = calques_selection(avion, trajet, coherent)
+
             layer = pdk.Layer(
                 "IconLayer",
                 data=plotted,
@@ -2316,11 +2566,14 @@ def render_radar() -> None:
             # `on_select` rend le calque cliquable : contrairement aux
             # camemberts Plotly, deck.gl expose bien l'objet sélectionné.
             deck = pdk.Deck(
-                layers=[*fond_de_carte(), layer],
+                layers=[*fond_de_carte(), *dessous, layer, *dessus],
                 initial_view_state=pdk.ViewState(
-                    latitude=float(plotted["latitude"].median()),
-                    longitude=float(plotted["longitude"].median()),
-                    zoom=min(zoom, FOND_ZOOM_MAX),
+                    **cadrage_selection(avion, trajet, coherent, zoom_floor)
+                    or {
+                        "latitude": float(plotted["latitude"].median()),
+                        "longitude": float(plotted["longitude"].median()),
+                        "zoom": min(zoom, FOND_ZOOM_MAX),
+                    },
                     max_zoom=FOND_ZOOM_MAX,
                 ),
                 # Style VIDE plutot que None : avec None, Streamlit remet les
@@ -2348,14 +2601,14 @@ def render_radar() -> None:
             # proche. Un doigt couvre une quarantaine de pixels contre deux ou
             # trois pour un curseur : viser au pixel près y est impossible, le
             # rayon est donc nettement plus large sur écran tactile.
-            deck.picking_radius = 20 if handheld else 8
+            deck.picking_radius = 24 if handheld else 14
 
-            selection = st.pydeck_chart(
+            st.pydeck_chart(
                 deck,
                 height=map_height,
                 on_select="rerun",
                 selection_mode="single-object",
-                key=f"carte_{selection_scope(latest)}",
+                key=cle_carte,
             )
             compte = f"{len(plotted):,} aéronefs du dernier relevé. ".replace(",", " ")
             if ecartees:
@@ -2382,7 +2635,7 @@ def render_radar() -> None:
                     "silhouette est orientée selon le cap réel ; la couleur "
                     "indique la phase de vol. " + biais
                 )
-            render_aircraft_card(selection, latest)
+            render_aircraft_card(avion, trajet, coherent)
 
     with phase_column:
         if not latest.empty:

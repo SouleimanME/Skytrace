@@ -509,9 +509,39 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     return subprocess.run(command, cwd=str(PROJECT_ROOT)).returncode
 
 
+def _releve_recent(args: argparse.Namespace) -> bool:
+    """Vrai si le lac a deja recu un releve dans les `--sauter-si-recent` minutes.
+
+    POURQUOI. Le workflow rejoue `pipeline` quand il echoue. Or une tentative
+    qui echoue a la transformation a DEJA ecrit son releve : la rejouer
+    collectait un deuxieme puis un troisieme releve pour la meme heure. En
+    decembre 2026, cela faisait soixante releves par jour au lieu de vingt-
+    quatre, des credits OpenSky depenses pour rien et un lac gonfle d'autant,
+    donc une transformation encore plus lourde.
+
+    Une lecture impossible du lac ne doit pas empecher la collecte : on
+    collecte alors, comme avant.
+    """
+    minutes = getattr(args, "sauter_si_recent", 0) or 0
+    if minutes <= 0:
+        return False
+    from skytrace.storage import newest_snapshot_age_seconds
+
+    try:
+        age = newest_snapshot_age_seconds(get_settings())
+    except Exception as exc:  # noqa: BLE001 - dans le doute, on collecte
+        logger.warning("Fraicheur du lac illisible (%s) : collecte maintenue.", exc)
+        return False
+    return age is not None and age < minutes * 60
+
+
 def cmd_pipeline(args: argparse.Namespace) -> int:
     """Enchaine ingestion + transformation : le pipeline complet en une commande."""
-    if (code := cmd_ingest_states(args)) != 0:
+    if _releve_recent(args):
+        logger.info(
+            "Releve de moins de %d min deja ecrit : collecte sautee.", args.sauter_si_recent
+        )
+    elif (code := cmd_ingest_states(args)) != 0:
         return code
 
     from skytrace.storage import object_age_seconds
@@ -549,6 +579,21 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
     # reessayer precisement quand reessayer avait un sens.
     compte_rendu = settings.dbt_project_dir / "target" / "run_results.json"
     compte_rendu.unlink(missing_ok=True)
+
+    # Entrepot neuf (runner ephemere sans cache) : la table de faits est
+    # construite par tranches AVANT le build. Lue d'un coup, l'histoire entiere
+    # ne tenait plus dans les 16 Go du runner a partir de decembre 2026 : trois
+    # tentatives de 13 minutes, toutes tuees, a chaque heure. Le build qui suit
+    # ne traite plus que la derniere tranche, en incremental.
+    from skytrace.warehouse import tranches
+
+    if tranches.faits_absents(settings):
+        try:
+            n = tranches.pre_remplir(settings)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            logger.error("Construction par tranches interrompue : %s", exc)
+            return CODE_ECHEC_PASSAGER
+        logger.info("Table de faits pre-remplie en %d tranche(s).", n)
 
     build_args = argparse.Namespace(dbt_args=["build"])
     code = cmd_dbt(build_args)
@@ -780,6 +825,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--with-reference",
         action="store_true",
         help="Force le rafraichissement du referentiel aeroports.",
+    )
+    pipeline.add_argument(
+        "--sauter-si-recent",
+        type=int,
+        default=0,
+        metavar="MINUTES",
+        help=(
+            "Ne collecte pas si le lac a recu un releve depuis moins de MINUTES "
+            "(un reessai ne redepense pas de credits). 0 : toujours collecter."
+        ),
     )
     pipeline.set_defaults(handler=cmd_pipeline)
 

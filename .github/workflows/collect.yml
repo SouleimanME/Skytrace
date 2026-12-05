@@ -76,6 +76,10 @@ jobs:
       SKYTRACE_R2_SECRET_ACCESS_KEY: ${{ secrets.SKYTRACE_R2_SECRET_ACCESS_KEY }}
       # Facultatif : sans lui, l'etape de battement est simplement sautee.
       HEARTBEAT_URL: ${{ secrets.SKYTRACE_HEARTBEAT_URL }}
+      # Plafond explicite de DuckDB (runner : 16 Go). Sans lui, DuckDB vise
+      # 80 % de la RAM et le noyau le tue avant qu'il ne deborde sur disque,
+      # sans rien journaliser. Plafonne, il deborde et survit.
+      SKYTRACE_DUCKDB_MEMORY_LIMIT: 10GB
 
     steps:
       - uses: actions/checkout@v7
@@ -100,6 +104,23 @@ jobs:
 
       - name: Verification de l'acces R2
         run: skytrace storage-check
+
+      - name: Restauration de l'entrepot
+        # L'ENTREPOT EST CONSERVE D'UNE EXECUTION A L'AUTRE. Sans cela, chaque
+        # heure reconstruisait toute la table de faits depuis le lac : 13 min
+        # par tentative en decembre 2026, et un echec memoire quand le lac a
+        # depasse 1,6 Go. Avec le cache, dbt ne traite que le nouveau releve.
+        #
+        # La cle contient l'empreinte des modeles dbt : un modele modifie
+        # repart d'un entrepot neuf, construit par tranches (voir
+        # src/skytrace/warehouse/tranches.py), plutot que de risquer une table
+        # au schema perime.
+        uses: actions/cache/restore@v6
+        with:
+          path: data/warehouse
+          key: entrepot-${{ hashFiles('dbt/skytrace/models/**', 'dbt/skytrace/macros/**', 'dbt/skytrace/dbt_project.yml') }}-${{ github.run_id }}
+          restore-keys: |
+            entrepot-${{ hashFiles('dbt/skytrace/models/**', 'dbt/skytrace/macros/**', 'dbt/skytrace/dbt_project.yml') }}-
 
       - name: Collecte et transformation
         # `pipeline` = ingestion d'un snapshot (ecrit sur R2) + referentiels si
@@ -134,7 +155,10 @@ jobs:
             # lui, la ligne suivante ne serait jamais atteinte et le code de
             # sortie - toute la raison d'etre de ce qui suit - serait perdu.
             set +e
-            skytrace pipeline
+            # `--sauter-si-recent 15` : une tentative qui a echoue APRES avoir
+            # collecte a deja ecrit son releve. Le reessai ne refait que la
+            # transformation, sans redepenser de credits ni doubler le releve.
+            skytrace pipeline --sauter-si-recent 15
             code=$?
             set -e
             echo "::endgroup::"
@@ -161,6 +185,14 @@ jobs:
           done
           echo "::error::Trois tentatives de collecte ont echoue."
           exit 1
+
+      - name: Sauvegarde de l'entrepot
+        # Seulement apres un build reussi : un entrepot a moitie construit
+        # servirait de point de depart a toutes les executions suivantes.
+        uses: actions/cache/save@v6
+        with:
+          path: data/warehouse
+          key: entrepot-${{ hashFiles('dbt/skytrace/models/**', 'dbt/skytrace/macros/**', 'dbt/skytrace/dbt_project.yml') }}-${{ github.run_id }}
 
       - name: Publication de l'etat du pipeline
         # Document JSON a la racine du lac, lisible sans identifiants si le

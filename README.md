@@ -535,14 +535,39 @@ Il se déploie donc gratuitement, **sans serveur à administrer** :
 
 - **GitHub Actions** joue le rôle de l'ordonnanceur en production : le
   workflow [`collect.yml`](.github/workflows/collect.yml) collecte un
-  snapshot chaque heure, le transforme, et publie les fichiers Parquet
-  dans le dépôt. Gratuit et illimité sur un dépôt public, aucun secret requis
-  (mode anonyme OpenSky).
-- **Streamlit Community Cloud** héberge le tableau de bord. Au démarrage, il
-  reconstruit les marts à partir du lac Parquet versionné, puis se redéploie
-  à chaque nouvelle collecte. Le copilote s'active en ajoutant
+  relevé chaque heure vers le lac Parquet sur Cloudflare R2, construit
+  l'entrepôt (gardé en cache d'une heure à l'autre), le teste, puis **publie
+  un entrepôt de service** : toutes les tables agrégées, et les positions
+  détaillées des 7 derniers jours (environ 350 Mo).
+- **Streamlit Community Cloud** héberge le tableau de bord. Il ne construit
+  rien : il **télécharge** l'entrepôt de service désigné par un manifeste,
+  vérifie son empreinte SHA-256 et le met en place d'un renommage atomique.
+  Un conteneur neuf est prêt en quelques secondes, et un visiteur ne lit
+  jamais un fichier à moitié publié. Le copilote s'active en ajoutant
   `ANTHROPIC_API_KEY` dans les *Secrets* de l'application (quotas réglables
   par `SKYTRACE_AGENT_SESSION_LIMIT` et `SKYTRACE_AGENT_DAILY_LIMIT`).
+- **Maintien en éveil** : Streamlit endort une application sans visite.
+  Les crons de GitHub étant honorés « au mieux », la visite est déclenchée
+  toutes les quatre heures par la collecte elle-même, relancée chaque heure
+  par un déclencheur externe.
+
+### Surface publique et sécurité
+
+Ce qu'un visiteur peut toucher, et ce qui l'en empêche :
+
+| Surface | Protection |
+|---|---|
+| Filtres et sélecteurs du tableau de bord | Toutes les requêtes sont des chaînes constantes à paramètres liés : aucune valeur reçue n'est concaténée dans du SQL. |
+| SQL écrit par le copilote | Un seul `SELECT`, vérifié par le parseur de DuckDB ; connexion en lecture seule, accès fichiers et réseau coupé, extensions non installables, configuration verrouillée, délai et mémoire plafonnés. Testé contre lecture de `.env`, `ATTACH`, `COPY`, `SET`, CTE d'écriture, secrets et produit cartésien. |
+| Injection dans les invites | Les données lues ne donnent aucun droit : le bac à sable borne ce que le modèle peut faire, quelle que soit la consigne qu'il reçoit. Un cas d'évaluation le vérifie. |
+| HTML injecté | Noms d'aéroports et de compagnies (sources éditables par le public) et textes du modèle sont échappés ; les réponses du copilote passent par le Markdown sans HTML brut. |
+| Coût | Quotas par session et par jour, étapes et jetons plafonnés par question. |
+| Fuite d'information | Une erreur affiche son type, jamais sa trace ; la trace va au journal du serveur. |
+| Fichier téléchargé | Clé du manifeste validée, empreinte SHA-256 vérifiée avant mise en place. |
+
+Deux réglages restent de votre ressort : un **plafond de dépense mensuel**
+dans la console Anthropic, et des identifiants R2 **en lecture seule** pour
+l'application (elle ne lit que `service/`).
 
 Dagster n'est pas déployé : il reste l'ordonnanceur de développement local.
 GitHub Actions est son équivalent cloud gratuit. Distinguer l'outil de

@@ -44,7 +44,7 @@ marts.fct_aircraft_positions). Avions en vol : not is_on_ground and not \
 is_position_stale.
 - fct_aircraft_positions compte plus de dix millions de lignes : filtre \
 sur une periode ou agrege ; prefere les marts agreges (fct_traffic_hourly, \
-fct_airport_activity) quand ils suffisent.
+fct_airport_activity) quand ils suffisent. Dans la demo en ligne, elle ne garde que les derniers jours : pour l'historique, passe par les marts agreges, qui couvrent tout.
 - "Inhabituel", "anormal", "plus calme que d'habitude" : marts.fct_airport_daily_deviation compare chaque aeroport a la mediane de ses 28 jours precedents (est_inhabituel, ecart_relatif, score_ecart). Rappelle qu'un ecart peut venir de la couverture des recepteurs.
 - Classements : order by ... desc limit 10. Joins sur les cles documentees \
 (aircraft_icao24, airport_id, airline_icao).

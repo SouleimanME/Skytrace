@@ -63,11 +63,13 @@ for _key in (
         break
 
 from skytrace.config import get_settings  # noqa: E402
+from skytrace.logging_conf import get_logger  # noqa: E402
 from skytrace.photos import fetch_photo, looks_military  # noqa: E402
 from skytrace.stats import estimate  # noqa: E402
 from skytrace.warehouse.duck import WAREHOUSE_TIMEZONE  # noqa: E402
 
 SETTINGS = get_settings()
+logger = get_logger("skytrace.dashboard")
 
 st.set_page_config(
     page_title="SkyTrace · radar ADS-B et copilote IA",
@@ -1023,6 +1025,18 @@ def style_fig(fig, height: int | None = None):
 # ---------------------------------------------------------------------------
 # Accès aux données
 # ---------------------------------------------------------------------------
+#: Bornes des lectures du tableau de bord. Sans plafond, DuckDB vise 80 % de
+#: la memoire de l'HOTE, pas du conteneur : une requete lourde ferait tuer le
+#: processus, donc la page de tous les visiteurs. Aucune lecture de fichier
+#: hors de l'entrepot, aucune extension installee a la volee.
+LECTURE_DUCKDB = {
+    "memory_limit": os.environ.get("SKYTRACE_DUCKDB_READ_MEMORY", "1GB"),
+    "threads": 2,
+    "autoinstall_known_extensions": False,
+    "autoload_known_extensions": False,
+}
+
+
 @st.cache_data(ttl=90, show_spinner=False)
 def load(sql: str, params: tuple = ()) -> pd.DataFrame:
     """Exécute une requête sur l'entrepôt en lecture seule.
@@ -1045,7 +1059,9 @@ def load(sql: str, params: tuple = ()) -> pd.DataFrame:
     fuseau de la machine, et la page afficherait des heures locales sous
     des libellés "UTC".
     """
-    with duckdb.connect(str(SETTINGS.resolved_duckdb_path), read_only=True) as connection:
+    with duckdb.connect(
+        str(SETTINGS.resolved_duckdb_path), read_only=True, config=LECTURE_DUCKDB
+    ) as connection:
         connection.execute(f"SET TimeZone = '{WAREHOUSE_TIMEZONE}'")
         return connection.execute(sql, list(params)).df()
 
@@ -1182,7 +1198,7 @@ def _needs_rebuild() -> bool:
     return (not duckdb_path.exists()) or duckdb_path.stat().st_mtime < newest
 
 
-@st.cache_resource(show_spinner="Construction de l'entrepôt à partir du lac de données...")
+@st.cache_resource(show_spinner="Mise à jour des données...")
 def ensure_warehouse_built(bucket: int) -> None:
     """Reconstruit les marts à partir du lac (local ou R2) si nécessaire.
 
@@ -1195,6 +1211,20 @@ def ensure_warehouse_built(bucket: int) -> None:
     import os
     import subprocess
     import sys
+
+    # Demo publique : l'entrepot est construit par le collecteur et publie
+    # sur R2 ; on le TELECHARGE (quelques secondes) au lieu de le reconstruire
+    # (plus de trente minutes en decembre 2026, sur un conteneur qui n'en a ni
+    # la memoire ni le temps). La reconstruction ci-dessous ne sert plus
+    # qu'au tout premier deploiement, avant la premiere publication.
+    if SETTINGS.uses_r2:
+        from skytrace.warehouse import service
+
+        etat = service.telecharger(SETTINGS, SETTINGS.resolved_duckdb_path)
+        if etat == "telecharge":
+            st.cache_data.clear()
+        if etat != "absent":
+            return
 
     manquantes = schema_drift()
     if not manquantes and not _needs_rebuild():
@@ -1291,9 +1321,11 @@ def section(titre: str, rendu, *args, **kwargs) -> bool:
         # n'est pas une panne, c'est une seconde a attendre.
         st.info(f"« {titre} » : entrepot en cours de mise a jour, reessayer dans un instant.")
     except Exception as exc:  # noqa: BLE001 - la contagion est le vrai danger
+        # Le type de l'erreur pour le visiteur, la trace pour le journal du
+        # serveur. Une trace affichee publiquement donnerait chemins, versions
+        # et requetes a qui voudrait sonder l'application.
         st.warning(f"Section « {titre} » indisponible : {type(exc).__name__}.")
-        with st.expander("Detail technique", expanded=False):
-            st.exception(exc)
+        logger.exception("Section %s en echec", titre)
     return False
 
 
@@ -3388,15 +3420,21 @@ def render() -> None:
 
 def _render_body() -> None:
     # -- Fraîcheur ---------------------------------------------------------
+    # Les cumuls viennent des tables agregees, qui couvrent tout l'historique.
+    # La table detaillee, elle, peut n'en garder que les derniers jours (la
+    # demo en ligne telecharge un entrepot de service reduit) : compter ses
+    # lignes afficherait une semaine sous le libelle "depuis le debut".
     overview = load(
         """
         select
-            count(*)                        as positions,
-            count(distinct aircraft_icao24) as aeronefs,
-            count(distinct snapshot_at)     as snapshots,
-            min(snapshot_at)                as debut,
-            max(snapshot_at)                as fin
-        from marts.fct_aircraft_positions
+            (select sum(position_count) from marts.fct_traffic_hourly)   as positions,
+            (select count(*) from marts.dim_aircraft)                    as aeronefs,
+            (select sum(releves) from (
+                select max(snapshot_count) as releves
+                from marts.fct_traffic_hourly group by traffic_hour
+            ))                                                           as snapshots,
+            (select min(traffic_hour) from marts.fct_traffic_hourly)     as debut,
+            (select max(snapshot_at) from marts.fct_aircraft_positions)  as fin
         """
     ).iloc[0]
 

@@ -58,7 +58,10 @@ def charger_section():
             return Contexte()
 
     faux_duckdb = types.SimpleNamespace(IOException=type("IOException", (Exception,), {}))
-    espace = {"st": FauxStreamlit, "duckdb": faux_duckdb}
+    faux_journal = types.SimpleNamespace(
+        exception=lambda msg, *args: appels.append(("journal", msg % args))
+    )
+    espace = {"st": FauxStreamlit, "duckdb": faux_duckdb, "logger": faux_journal}
     exec(compile(ast.Module(body=[noeud], type_ignores=[]), "<section>", "exec"), espace)
     return espace["section"], appels, faux_duckdb
 
@@ -92,6 +95,19 @@ class TestIsolation:
         assert section("Ponctualité", casse) is False
         assert any(genre == "warning" for genre, _ in appels)
         assert any("Ponctualité" in msg for genre, msg in appels if genre == "warning")
+
+    def test_la_trace_va_au_journal_jamais_a_l_ecran(self):
+        """Une trace publique donnerait chemins, versions et requetes a qui sonde la demo."""
+        section, appels, _ = charger_section()
+
+        def casse():
+            raise KeyError("colonne_absente")
+
+        section("Ponctualité", casse)
+
+        genres = [genre for genre, _ in appels]
+        assert "exception" not in genres, "st.exception afficherait la trace au visiteur"
+        assert "journal" in genres, "la trace doit rester consultable cote serveur"
 
     def test_une_panne_n_empeche_pas_la_suivante(self):
         """LE test qui compte : la contagion est le vrai danger."""

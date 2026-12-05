@@ -1,0 +1,119 @@
+"""Entrepot de service : ce que la demo publique telecharge.
+
+Ce qui compte ici, ce sont les garanties faites au visiteur : il ne lit
+jamais un fichier tronque ou a moitie publie, et la table detaillee est bien
+reduite sans que les tables agregees perdent leur historique.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+import duckdb
+import pytest
+
+from skytrace.warehouse import service
+
+
+@pytest.fixture
+def entrepot(settings):
+    """Un entrepot minimal : 30 jours de positions et une table agregee."""
+    chemin = settings.resolved_duckdb_path
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    with duckdb.connect(str(chemin)) as connexion:
+        connexion.execute("create schema marts")
+        connexion.execute("create schema staging")
+        connexion.execute(
+            "create table marts.fct_aircraft_positions as "
+            "select timestamptz '2026-12-01 12:00:00+00' - to_days(i) as snapshot_at, "
+            "'abc' || i as aircraft_icao24 from range(30) t(i)"
+        )
+        connexion.execute(
+            "create table marts.fct_traffic_hourly as select range as n from range(1000)"
+        )
+        connexion.execute("create table staging.interne as select 1 as x")
+    return chemin
+
+
+def test_la_table_detaillee_est_reduite_et_les_agregats_gardent_tout(entrepot, tmp_path):
+    cible = tmp_path / "service.duckdb"
+
+    resume = service.construire(entrepot, cible, jours=7)
+
+    with duckdb.connect(str(cible), read_only=True) as connexion:
+        positions = connexion.execute(
+            "select count(*) from marts.fct_aircraft_positions"
+        ).fetchone()
+        agregats = connexion.execute("select count(*) from marts.fct_traffic_hourly").fetchone()
+        schemas = {
+            ligne[0]
+            for ligne in connexion.execute(
+                "select distinct schema_name from duckdb_tables()"
+            ).fetchall()
+        }
+    assert positions[0] == 7 == resume["positions_detaillees"]
+    assert agregats[0] == 1000
+    assert schemas == {"marts"}, "les schemas internes de dbt n'ont rien a faire en ligne"
+
+
+def test_publier_puis_telecharger(settings, entrepot, tmp_path):
+    manifeste = service.publier(settings, jours=7)
+    destination = tmp_path / "demo" / "skytrace.duckdb"
+
+    assert service.telecharger(settings, destination) == "telecharge"
+    assert service.empreinte(destination) == manifeste["sha256"]
+    assert service.telecharger(settings, destination) == "a_jour"
+
+
+def test_aucun_manifeste_nest_pas_une_erreur(settings, tmp_path):
+    assert service.telecharger(settings, tmp_path / "x.duckdb") == "absent"
+
+
+def test_un_fichier_altere_est_rejete_et_lancien_reste_en_place(settings, entrepot, tmp_path):
+    service.publier(settings, jours=7)
+    destination = tmp_path / "demo" / "skytrace.duckdb"
+    destination.parent.mkdir(parents=True)
+    destination.write_bytes(b"ancien entrepot")
+
+    manifeste_chemin = settings.resolved_data_dir / service.MANIFESTE
+    manifeste = json.loads(manifeste_chemin.read_text())
+    (settings.resolved_data_dir / manifeste["cle"]).write_bytes(b"fichier tronque")
+
+    with pytest.raises(ValueError, match="empreinte"):
+        service.telecharger(settings, destination)
+    assert destination.read_bytes() == b"ancien entrepot"
+    assert not destination.with_name(destination.name + ".telechargement").exists()
+
+
+@pytest.mark.parametrize(
+    "cle",
+    ["../../etc/passwd", "raw/opensky_states/x.parquet", "service/skytrace-x.duckdb"],
+)
+def test_un_manifeste_mal_forme_est_refuse(settings, tmp_path, cle):
+    """Le manifeste est lu sur le reseau : sa cle ne peut designer que nos fichiers."""
+    manifeste = settings.resolved_data_dir / service.MANIFESTE
+    manifeste.parent.mkdir(parents=True)
+    manifeste.write_text(json.dumps({"cle": cle, "sha256": "0" * 64}))
+
+    with pytest.raises(ValueError, match="mal forme"):
+        service.telecharger(settings, tmp_path / "x.duckdb")
+
+
+def test_seules_les_deux_dernieres_versions_restent(settings, entrepot):
+    for heure in range(4):
+        service.publier(settings, maintenant=datetime(2026, 12, 5, heure, tzinfo=UTC))
+
+    versions = sorted(p.name for p in (settings.resolved_data_dir / "service").glob("*.duckdb"))
+    assert versions == ["skytrace-20261205T020000Z.duckdb", "skytrace-20261205T030000Z.duckdb"]
+
+
+def test_un_nom_de_table_inattendu_bloque_la_publication(settings, tmp_path):
+    chemin = settings.resolved_duckdb_path
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    with duckdb.connect(str(chemin)) as connexion:
+        connexion.execute("create schema marts")
+        connexion.execute('create table marts."x; drop table y" as select 1 as a')
+
+    with pytest.raises(ValueError, match="inattendu"):
+        service.construire(chemin, tmp_path / "s.duckdb")

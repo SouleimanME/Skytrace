@@ -1,0 +1,282 @@
+"""Entrepot de SERVICE : ce que la demo publique telecharge au lieu de le construire.
+
+POURQUOI. La demo tourne sur un conteneur gratuit (Streamlit Community Cloud)
+qui s'endort, redemarre a chaque deploiement, et n'a ni la memoire ni le temps
+de reconstruire l'entrepot. En decembre 2026, avec 109 jours de lac, cette
+reconstruction prenait plus de trente minutes : un recruteur qui ouvrait le
+lien voyait un sablier. Le travail lourd appartient au collecteur, qui
+dispose de 16 Go et de tout son temps. La demo, elle, ne doit que lire.
+
+CE QUE CONTIENT L'ENTREPOT DE SERVICE. Toutes les tables du schema `marts`,
+copiees telles quelles, a une exception : la table de faits detaillee
+`fct_aircraft_positions` ne garde que ses `jours` derniers jours. Elle fait
+plus de 90 % du volume (37 millions de lignes, 2 Go) alors que la demo n'en
+lit que les relevés recents ; toutes les tables agregees, elles, couvrent
+l'historique entier. Les schemas `staging` et `intermediate`, internes a dbt,
+ne sont pas copies.
+
+COMMENT IL EST PUBLIE, POUR QUE LA DEMO NE LISE JAMAIS UN FICHIER A MOITIE
+ECRIT. Le fichier est televerse sous un nom unique, horodate ; le manifeste
+qui le designe n'est ecrit qu'ensuite. Un lecteur suit le manifeste : il voit
+l'ancien fichier ou le nouveau, jamais un melange. Le manifeste porte
+l'empreinte SHA-256 du fichier, verifiee apres telechargement : un fichier
+tronque par une coupure reseau est rejete au lieu d'etre ouvert.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from skytrace.logging_conf import get_logger
+
+if TYPE_CHECKING:
+    from pyarrow.fs import FileSystem
+
+    from skytrace.config import Settings
+
+logger = get_logger(__name__)
+
+#: Prefixe des objets de service dans le bucket (hors du lac brut `raw/`).
+PREFIXE = "service"
+MANIFESTE = f"{PREFIXE}/manifeste.json"
+
+#: Jours de positions detaillees conserves. Mesure du 5 decembre 2026 : 345 Mo
+#: pour 7 jours (3,7 millions de positions), 567 Mo pour 14. Une semaine couvre
+#: ce que la demo montre au niveau du releve (carte, series recentes,
+#: ponctualite) ; au-dela, les tables agregees prennent le relais.
+JOURS_PAR_DEFAUT = 7
+
+#: Versions gardees sur le bucket : la courante et la precedente, au cas ou un
+#: lecteur serait en train de telecharger celle que l'on remplace.
+VERSIONS_GARDEES = 2
+
+TABLE_DETAILLEE = "fct_aircraft_positions"
+_BLOC = 8 * 1024 * 1024
+_IDENTIFIANT = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+_CLE = re.compile(rf"{PREFIXE}/skytrace-[0-9]{{8}}T[0-9]{{6}}Z\.duckdb")
+_SHA = re.compile(r"[0-9a-f]{64}")
+
+
+def _identifiant(nom: str) -> str:
+    """Nom de table admis dans une requete, ou ValueError.
+
+    Les noms viennent du catalogue de DuckDB, pas d'un visiteur. Ils sont
+    neanmoins valides strictement avant d'etre places dans du SQL : une table
+    au nom inattendu fait echouer la publication au lieu d'etre interpolee.
+    """
+    if not _IDENTIFIANT.fullmatch(nom):
+        raise ValueError(f"nom de table inattendu : {nom!r}")
+    return nom
+
+
+# ---------------------------------------------------------------------------
+# Construction (cote collecteur)
+# ---------------------------------------------------------------------------
+def construire(source: Path, cible: Path, jours: int = JOURS_PAR_DEFAUT) -> dict:
+    """Ecrit dans `cible` un entrepot de service tire de `source`. Rend un resume.
+
+    `source` n'est ouvert qu'en lecture. Les noms de tables viennent du
+    catalogue de DuckDB, pas d'une entree exterieure ; ils sont tout de meme
+    cites, par principe.
+    """
+    import duckdb
+
+    if jours < 1:
+        raise ValueError("il faut garder au moins un jour de positions")
+    cible.unlink(missing_ok=True)
+    chemin_source = str(source).replace("'", "''")
+
+    with duckdb.connect(str(cible)) as connexion:
+        connexion.execute(f"attach '{chemin_source}' as source (read_only)")
+        tables = [
+            _identifiant(ligne[0])
+            for ligne in connexion.execute(
+                "select table_name from duckdb_tables() "
+                "where database_name = 'source' and schema_name = 'marts' order by 1"
+            ).fetchall()
+        ]
+        if TABLE_DETAILLEE not in tables:
+            raise ValueError(f"l'entrepot source n'a pas de table marts.{TABLE_DETAILLEE}")
+
+        connexion.execute("create schema marts")
+        for table in tables:
+            origine = f'source.marts."{table}"'
+            if table == TABLE_DETAILLEE:
+                connexion.execute(
+                    f'create table marts."{table}" as select * from {origine} '  # noqa: S608
+                    f"where snapshot_at > (select max(snapshot_at) from {origine}) "
+                    f"- to_days(?)",
+                    [jours],
+                )
+            else:
+                connexion.execute(
+                    f'create table marts."{table}" as select * from {origine}'  # noqa: S608
+                )
+
+        positions, dernier = connexion.execute(
+            f'select count(*), max(snapshot_at) from marts."{TABLE_DETAILLEE}"'  # noqa: S608
+        ).fetchone()
+        connexion.execute("detach source")
+        connexion.execute("checkpoint")
+
+    return {
+        "tables": len(tables),
+        "positions_detaillees": int(positions),
+        "jours_detail": jours,
+        "dernier_releve": dernier.isoformat() if dernier else None,
+    }
+
+
+def empreinte(chemin: Path) -> str:
+    sha = hashlib.sha256()
+    with chemin.open("rb") as flux:
+        while bloc := flux.read(_BLOC):
+            sha.update(bloc)
+    return sha.hexdigest()
+
+
+def _stockage(settings: Settings) -> tuple[FileSystem, str]:
+    """Systeme de fichiers et racine : le bucket R2, ou le dossier de donnees local."""
+    if settings.uses_r2:
+        from skytrace.storage import _s3_filesystem
+
+        return _s3_filesystem(settings), settings.r2_bucket or ""
+    from pyarrow.fs import LocalFileSystem
+
+    racine = settings.resolved_data_dir
+    (racine / PREFIXE).mkdir(parents=True, exist_ok=True)
+    return LocalFileSystem(), racine.as_posix()
+
+
+def publier(
+    settings: Settings,
+    source: Path | None = None,
+    *,
+    jours: int = JOURS_PAR_DEFAUT,
+    maintenant: datetime | None = None,
+) -> dict:
+    """Construit, televerse puis designe le nouvel entrepot de service. Rend le manifeste."""
+    source = source or settings.resolved_duckdb_path
+    fs, racine = _stockage(settings)
+    horodatage = (maintenant or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
+    cle = f"{PREFIXE}/skytrace-{horodatage}.duckdb"
+
+    with tempfile.TemporaryDirectory() as dossier:
+        fichier = Path(dossier) / "service.duckdb"
+        resume = construire(source, fichier, jours)
+        manifeste = {
+            "cle": cle,
+            "sha256": empreinte(fichier),
+            "octets": fichier.stat().st_size,
+            "construit_le": (maintenant or datetime.now(UTC)).isoformat(),
+            **resume,
+        }
+        with fichier.open("rb") as entree, fs.open_output_stream(f"{racine}/{cle}") as sortie:
+            while bloc := entree.read(_BLOC):
+                sortie.write(bloc)
+
+    # Le manifeste EN DERNIER : avant cette ligne, aucun lecteur ne connait
+    # le nouveau fichier.
+    with fs.open_output_stream(
+        f"{racine}/{MANIFESTE}", metadata={"Content-Type": "application/json"}
+    ) as sortie:
+        sortie.write(json.dumps(manifeste, indent=2).encode("utf-8"))
+
+    _elaguer(fs, racine, garder=cle)
+    logger.info(
+        "Entrepot de service publie : %s (%.0f Mo, %d positions detaillees sur %d jours)",
+        cle,
+        manifeste["octets"] / 1e6,
+        manifeste["positions_detaillees"],
+        jours,
+    )
+    return manifeste
+
+
+def _elaguer(fs: FileSystem, racine: str, *, garder: str) -> None:
+    """Supprime les anciennes versions, sauf les VERSIONS_GARDEES plus recentes."""
+    from pyarrow.fs import FileSelector, FileType
+
+    versions = sorted(
+        info.path
+        for info in fs.get_file_info(FileSelector(f"{racine}/{PREFIXE}"))
+        if info.type == FileType.File and info.path.endswith(".duckdb")
+    )
+    a_garder = set(versions[-VERSIONS_GARDEES:]) | {f"{racine}/{garder}"}
+    for chemin in versions:
+        if chemin not in a_garder:
+            try:
+                fs.delete_file(chemin)
+            except OSError as exc:  # l'elagage ne doit jamais faire echouer la publication
+                logger.warning("Ancienne version non supprimee (%s) : %s", chemin, exc)
+
+
+# ---------------------------------------------------------------------------
+# Telechargement (cote tableau de bord)
+# ---------------------------------------------------------------------------
+def lire_manifeste(settings: Settings) -> dict | None:
+    """Manifeste publie, ou None si aucun entrepot de service n'a encore ete publie."""
+    fs, racine = _stockage(settings)
+    try:
+        with fs.open_input_stream(f"{racine}/{MANIFESTE}") as flux:
+            return json.loads(flux.read())
+    except (FileNotFoundError, OSError):
+        return None
+
+
+def telecharger(settings: Settings, destination: Path) -> str:
+    """Met `destination` a jour depuis le manifeste. Rend "absent", "a_jour" ou "telecharge".
+
+    Le fichier est telecharge a cote de la destination, verifie, puis mis en
+    place par un renommage atomique : les connexions deja ouvertes finissent
+    sur l'ancien fichier, les suivantes ouvrent le nouveau. Une empreinte
+    fausse leve `ValueError` et laisse l'ancien fichier en place.
+    """
+    manifeste = lire_manifeste(settings)
+    if manifeste is None:
+        return "absent"
+    # Le manifeste est une donnee lue sur le reseau : sa cle doit avoir la
+    # forme que `publier` ecrit, rien d'autre (pas de chemin arbitraire).
+    if not _CLE.fullmatch(str(manifeste.get("cle", ""))) or not _SHA.fullmatch(
+        str(manifeste.get("sha256", ""))
+    ):
+        raise ValueError("manifeste de service mal forme")
+
+    marque = destination.with_name(destination.name + ".manifeste.json")
+    if destination.exists() and marque.exists():
+        try:
+            if json.loads(marque.read_text(encoding="utf-8")).get("sha256") == manifeste["sha256"]:
+                return "a_jour"
+        except (ValueError, OSError):
+            pass  # marque illisible : on retelecharge
+
+    fs, racine = _stockage(settings)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporaire = destination.with_name(destination.name + ".telechargement")
+    sha = hashlib.sha256()
+    try:
+        with (
+            fs.open_input_stream(f"{racine}/{manifeste['cle']}") as entree,
+            temporaire.open("wb") as sortie,
+        ):
+            while bloc := entree.read(_BLOC):
+                sha.update(bloc)
+                sortie.write(bloc)
+        if sha.hexdigest() != manifeste["sha256"]:
+            raise ValueError(
+                f"empreinte inattendue pour {manifeste['cle']} : fichier tronque ou altere"
+            )
+        os.replace(temporaire, destination)
+    finally:
+        temporaire.unlink(missing_ok=True)
+
+    marque.write_text(json.dumps(manifeste), encoding="utf-8")
+    logger.info("Entrepot de service telecharge : %s", manifeste["cle"])
+    return "telecharge"

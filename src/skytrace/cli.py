@@ -624,6 +624,30 @@ def _releve_recent(args: argparse.Namespace) -> bool:
     return age is not None and age < minutes * 60
 
 
+def cmd_publier_entrepot(args: argparse.Namespace) -> int:
+    """Publie l'entrepot de service que la demo publique telecharge.
+
+    A appeler APRES un `pipeline` reussi : publier un entrepot dont le build a
+    echoue servirait aux visiteurs des tables a moitie a jour.
+    """
+    from skytrace.warehouse import service
+
+    settings = get_settings()
+    if not settings.resolved_duckdb_path.exists():
+        logger.error("Entrepot introuvable : %s", settings.resolved_duckdb_path)
+        return CODE_ECHEC_PASSAGER
+    try:
+        manifeste = service.publier(settings, jours=args.jours)
+    except Exception as exc:  # noqa: BLE001 - message clair pour l'operateur
+        logger.error("Publication de l'entrepot de service impossible : %s", exc)
+        return CODE_ECHEC_PASSAGER
+    print(
+        f"{manifeste['cle']} | {manifeste['octets'] / 1e6:.0f} Mo | "
+        f"{manifeste['positions_detaillees']} positions sur {manifeste['jours_detail']} jours"
+    )
+    return CODE_OK
+
+
 def cmd_pipeline(args: argparse.Namespace) -> int:
     """Enchaine ingestion + transformation : le pipeline complet en une commande."""
     if _releve_recent(args):
@@ -848,6 +872,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Publie l'etat du pipeline en JSON a la racine du lac.",
     )
     sante.set_defaults(handler=cmd_publier_sante)
+
+    service = subparsers.add_parser(
+        "publier-entrepot",
+        help="Publie l'entrepot de service que la demo publique telecharge.",
+    )
+    service.add_argument(
+        "--jours",
+        type=int,
+        default=7,
+        help="Jours de positions detaillees conserves (defaut : 7).",
+    )
+    service.set_defaults(handler=cmd_publier_entrepot)
 
     rattrapage = subparsers.add_parser(
         "backfill",

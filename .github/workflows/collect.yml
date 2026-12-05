@@ -186,6 +186,14 @@ jobs:
           echo "::error::Trois tentatives de collecte ont echoue."
           exit 1
 
+      - name: Publication de l'entrepot de service
+        # CE QUE LA DEMO PUBLIQUE LIT. Le conteneur gratuit de Streamlit ne
+        # reconstruit plus rien : il telecharge cet entrepot compact (toutes
+        # les tables agregees, et les positions detaillees des 7 derniers
+        # jours), verifie son empreinte et le met en place d'un coup. Voir
+        # src/skytrace/warehouse/service.py.
+        run: skytrace publier-entrepot
+
       - name: Sauvegarde de l'entrepot
         # Seulement apres un build reussi : un entrepot a moitie construit
         # servirait de point de depart a toutes les executions suivantes.
@@ -226,3 +234,32 @@ jobs:
         # utilisable sans compte chez un tiers.
         if: ${{ env.HEARTBEAT_URL != '' }}
         run: curl --fail --silent --show-error --max-time 20 --retry 3 "$HEARTBEAT_URL"
+
+  reveil:
+    # LE MAINTIEN EN EVEIL S'APPUIE SUR CE WORKFLOW-CI, PARCE QU'IL EST LE SEUL
+    # A TOURNER A L'HEURE. Les crons de GitHub sont honores "au mieux" : sur
+    # novembre et decembre 2026, `keepalive.yml` n'a tourne qu'une a deux fois
+    # par jour sur trois prevues, et la demo s'endormait (Streamlit l'arrete
+    # apres une douzaine d'heures sans visite). Ce workflow-ci, lui, est
+    # relance chaque heure par un declencheur externe.
+    #
+    # Toutes les quatre heures, il declenche donc la visite. Job SEPARE, aux
+    # permissions minimales, qui tourne que la collecte ait reussi ou non :
+    # garder la demo eveillee n'a rien a voir avec la fraicheur des donnees,
+    # et un echec ici ne fait pas passer la collecte au rouge.
+    runs-on: ubuntu-latest
+    if: ${{ always() }}
+    needs: collect
+    permissions:
+      actions: write
+    steps:
+      - name: Declenchement de la visite (une heure sur quatre)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ $(( $(date -u +%-H) % 4 )) -ne 0 ]; then
+            echo "Pas cette heure-ci."
+            exit 0
+          fi
+          gh workflow run keepalive.yml --repo "${{ github.repository }}" || \
+            echo "::warning::Visite de maintien en eveil non declenchee."

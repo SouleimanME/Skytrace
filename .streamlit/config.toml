@@ -17,6 +17,12 @@ port = 8501
 [browser]
 gatherUsageStats = false
 
+[client]
+# Une exception non rattrapee montre son TYPE au visiteur, jamais sa trace :
+# chemins, versions et requetes n'ont pas a etre lisibles par qui sonde la
+# demo publique. La trace complete reste dans le journal du serveur.
+showErrorDetails = "type"
+
 [theme]
 # Direction artistique : la carte aeronautique. Papier clair, encre bleu
 # nuit, magenta des cartes VFR pour la donnee, bleu OACI pour ce qu'un

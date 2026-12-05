@@ -133,11 +133,21 @@ class Sandbox:
             read_only=True,
             config={
                 "enable_external_access": False,
+                # Une fonction inconnue declenchait l'installation automatique
+                # d'une extension (httpfs pour `current_setting('s3_...')`).
+                # L'acces externe coupe la faisait echouer ; on ne la tente
+                # plus du tout.
+                "autoinstall_known_extensions": False,
+                "autoload_known_extensions": False,
+                "allow_community_extensions": False,
+                "allow_persistent_secrets": False,
                 "memory_limit": SESSION_MEMORY_LIMIT,
                 "threads": SESSION_THREADS,
             },
         )
         connection.execute("SET TimeZone = 'UTC'")
+        # Plus aucun reglage modifiable pour le reste de la session.
+        connection.execute("SET lock_configuration = true")
         return connection
 
     def run(self, sql: str, *, max_rows: int | None = None) -> QueryResult:

@@ -1,4 +1,4 @@
-"""Tableau de bord SkyTrace (interface radar / HUD).
+"""Tableau de bord SkyTrace.
 
 Le tableau de bord ne connaît que les tables `marts`. Il n'ouvre jamais un
 fichier Parquet et ne recalcule jamais une agrégation : c'est le contrat de
@@ -10,9 +10,9 @@ Le pipeline est batch, pas streaming : la série temporelle ne se
 point. La page se recharge donc périodiquement pour afficher les points
 nouvellement arrivés, et signale explicitement si plus rien n'arrive.
 
-Le rendu vise une esthétique "cockpit" : fond sombre, grille technique,
-néons cyan / vert, typographie Orbitron. Le style vit dans THEME_CSS ; la
-logique de données est identique à une version sobre.
+Le rendu emprunte aux cartes aéronautiques : papier clair, encre bleu nuit,
+magenta pour la donnée, Archivo à chasse variable. Le style vit dans
+THEME_CSS ; la logique de données n'en dépend pas.
 
 Lancement : `skytrace dashboard` (ou `streamlit run dashboard/app.py`).
 """
@@ -29,6 +29,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import pydeck as pdk
 import streamlit as st
 from pydeck.types import String as PdkString
@@ -45,6 +46,15 @@ for _key in (
     "SKYTRACE_R2_BUCKET",
     "SKYTRACE_R2_ACCESS_KEY_ID",
     "SKYTRACE_R2_SECRET_ACCESS_KEY",
+    # Couche agent : cle d'API et reglages de cout, facultatifs. Sans cle,
+    # le copilote et le briefing restent en veille, le reste fonctionne.
+    "ANTHROPIC_API_KEY",
+    "SKYTRACE_AGENT_MODEL",
+    "SKYTRACE_AGENT_EFFORT",
+    "SKYTRACE_AGENT_SESSION_LIMIT",
+    "SKYTRACE_AGENT_DAILY_LIMIT",
+    "SKYTRACE_BRIEFING",
+    "SKYTRACE_BRIEFING_MODEL",
 ):
     try:
         if _key in st.secrets:
@@ -60,46 +70,156 @@ from skytrace.warehouse.duck import WAREHOUSE_TIMEZONE  # noqa: E402
 SETTINGS = get_settings()
 
 st.set_page_config(
-    page_title="SkyTrace - radar ADS-B",
+    page_title="SkyTrace · radar ADS-B et copilote IA",
+    page_icon=":material/flight:",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
 
-#: Les mêmes jetons que la feuille de style, côté Python. Plotly rend sur le
-#: serveur et ne voit pas les variables CSS : sans cette table, les graphes
-#: gardent leur propre palette et dérivent du reste de la page, ce qui était
-#: le cas avant la mise en système. Toute modification ici doit se refléter
-#: dans le bloc `:root` de THEME_CSS, et réciproquement.
-TOKENS = {
-    "bg": "#05070c",
-    "surface": "#0b0f17",
-    "raised": "#10151f",
-    "text": "#e8edf5",
-    "muted": "#9aa7bd",
-    "dim": "#6d7a90",
-    "accent": "#22d3ee",
-    # Couleurs de statut : elles portent un sens, donc elles subsistent -
-    # nommees, et declarees ici seulement.
-    "ok": "#34d399",
-    "warn": "#fbbf24",
-    "err": "#fb7185",
-    "violet": "#a78bfa",
+#: Les mêmes jetons que la feuille de style, côté Python. Plotly et deck.gl
+#: rendent sans voir les variables CSS : sans cette table, les graphes
+#: garderaient leur propre palette et dériveraient du reste de la page. Toute
+#: modification ici doit se refléter dans le bloc `:root` de THEME_CSS et dans
+#: `.streamlit/config.toml`, et réciproquement.
+TOKENS_CARTE = {
+    "bg": "#F2F4F1",
+    "surface": "#FAFBF9",
+    "raised": "#FFFFFF",
+    "text": "#16212C",
+    "muted": "#4E5A66",
+    "dim": "#66717B",
+    "line": "#D3D9D8",
+    "line_strong": "#A9B3B5",
+    # Magenta des cartes VFR : la donnée et l'élément actif, rien d'autre.
+    "accent": "#A1185A",
+    "accent_soft": "rgba(161,24,90,0.12)",
+    # Bleu OACI : ce qu'un modèle a rédigé, et la série secondaire.
+    "blue": "#1C5A9C",
+    # Couleurs de statut : elles portent un sens, donc elles subsistent.
+    "ok": "#2E7A4E",
+    "warn": "#9A6514",
+    "err": "#B3261E",
+    # Hors de la feuille de style : grille des graphes, fond du code, fond
+    # de carte (deck.gl et Plotly).
+    "grid": "#E1E6E5",
+    "code_bg": "#E8ECE8",
+    "plotly": "plotly_white",
+    "map_style": "carto-positron",
 }
 
-#: Palette, réutilisée par les graphes et le thème CSS. Teintes moins
-#: saturées que du néon pur : sur fond sombre, elles restent distinctes sans
-#: vibrer, et supportent d'être superposées en semi-transparence.
-NEON = ["#22d3ee", "#3b82f6", "#34d399", "#fbbf24", "#fb7185", "#a78bfa", "#67e8f9"]
+#: La CARTE DE NUIT : les memes encres sous l'eclairage d'un poste de
+#: pilotage. Fond bleu ardoise profond plutot que noir (le noir pur fait
+#: vibrer le texte clair), papier devenu encre claire, et un magenta et un
+#: bleu remontes en luminosite pour garder leur sens. Chaque couleur de texte
+#: depasse 5,3:1 sur le fond le plus clair (`surface`).
+TOKENS_NUIT = {
+    "bg": "#0E1720",
+    "surface": "#15212B",
+    "raised": "#1A2833",
+    "text": "#E3E7E1",
+    "muted": "#A9B4BC",
+    "dim": "#8A96A0",
+    "line": "#283642",
+    "line_strong": "#42515D",
+    "accent": "#E46AA2",
+    "accent_soft": "rgba(228,106,162,0.16)",
+    "blue": "#7DAAE3",
+    "ok": "#6CC08F",
+    "warn": "#DDAA4E",
+    "err": "#F2837A",
+    "grid": "#22303B",
+    "code_bg": "#1A2833",
+    "plotly": "plotly_dark",
+    "map_style": "carto-darkmatter",
+}
 
-#: Une phase de vol = une couleur, choisie pour rester distinguable même
-#: pour un daltonisme rouge-vert (le vert monte / l'ambre descend différent
-#: aussi par la luminosité).
+
+#: Sonde de theme : un composant sans rendu qui lit, dans le navigateur, la
+#: couleur de fond REELLEMENT affichee.
+#:
+#: POURQUOI. Le lecteur choisit son theme dans le menu de Streamlit, et le
+#: serveur ne l'apprend que par `st.context.theme`, que Streamlit documente
+#: comme faux pendant un changement (issue 11920) : passer de Sombre a Clair
+#: laissait les encres de nuit sur une page claire, texte blanc sur blanc.
+#:
+#: La sonde fait deux choses. Elle pose `data-skytrace` sur la page, et la
+#: feuille de style bascule aussitot, sans attendre le serveur. Et si le
+#: serveur a rendu l'autre theme, elle lui renvoie le bon, ce qui relance le
+#: script : Plotly et deck.gl, qui ne lisent pas le CSS, suivent alors.
+SONDE_THEME_JS = """
+export default function (component) {
+  const { data, setStateValue } = component;
+  const app = document.querySelector('.stApp');
+  if (!app) return;
+  const lire = () => {
+    const rgb = (getComputedStyle(app).backgroundColor.match(/[0-9]+/g) || [255, 255, 255])
+      .slice(0, 3).map(Number);
+    const luminance = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    return luminance < 128 ? 'dark' : 'light';
+  };
+  let dernier = null;
+  const accorder = () => {
+    const mode = lire();
+    document.documentElement.dataset.skytrace = mode;
+    if (mode !== data.serveur && mode !== dernier) {
+      dernier = mode;
+      setStateValue('theme', mode);
+    }
+  };
+  accorder();
+  // Le changement de theme remplace la classe d'Emotion sur .stApp ; le
+  // minuteur rattrape un changement qui passerait par un autre chemin.
+  const observateur = new MutationObserver(accorder);
+  observateur.observe(app, { attributes: true, attributeFilter: ['class', 'style'] });
+  const minuteur = setInterval(accorder, 1000);
+  return () => { observateur.disconnect(); clearInterval(minuteur); };
+}
+"""
+
+sonde_theme = st.components.v2.component("sonde_theme", js=SONDE_THEME_JS)
+
+
+def mode_nuit() -> bool:
+    """Vrai si la page affiche le theme sombre (choix du lecteur ou du systeme).
+
+    La sonde fait foi des qu'elle a parle ; avant, au tout premier rendu,
+    `st.context.theme` donne une premiere estimation que la sonde corrige.
+    """
+    sonde = st.session_state.get("sonde_theme") or {}
+    if sonde.get("theme") in {"dark", "light"}:
+        return sonde["theme"] == "dark"
+    try:
+        return st.context.theme.type == "dark"
+    except Exception:  # noqa: BLE001 - hors contexte de requete
+        return False
+
+
+NUIT = mode_nuit()
+sonde_theme(
+    key="sonde_theme",
+    data={"serveur": "dark" if NUIT else "light"},
+    on_theme_change=lambda: None,
+)
+TOKENS = TOKENS_NUIT if NUIT else TOKENS_CARTE
+
+#: Ordre des couleurs des graphes : les deux encres de sens d'abord, puis des
+#: teintes de carte (ocre du relief, vert des terrains, ardoise).
+PALETTE = (
+    ["#E46AA2", "#7DAAE3", "#DDAA4E", "#6CC08F", "#8C98A2", "#F2A9C9", "#B9D0EE"]
+    if NUIT
+    else ["#A1185A", "#1C5A9C", "#B0761A", "#2E7A4E", "#66727C", "#D47FA6", "#7FA3CC"]
+)
+
+#: Une phase de vol = une couleur. La croisière, phase majoritaire, prend le
+#: magenta : c'est elle qui dessine les couloirs aériens sur la carte. Montée
+#: et descente se distinguent aussi par la luminosité (bleu sombre, ocre
+#: clair), donc restent lisibles pour un daltonisme rouge-vert.
 PHASE_COLOURS = {
-    "croisiere": "#22d3ee",
-    "montee": "#34d399",
-    "descente": "#fbbf24",
-    "sol": "#64748b",
-    "inconnu": "#475569",
+    "croisiere": PALETTE[0],
+    "montee": PALETTE[1],
+    "descente": PALETTE[2],
+    "sol": PALETTE[4],
+    "inconnu": "#566370" if NUIT else "#AEB7BC",
 }
 
 #: Cadence NOMINALE du collecteur déployé (cron GitHub Actions).
@@ -155,6 +275,28 @@ def cadence_lisible(minutes: int) -> str:
     return "une fois par heure" if heures == 1 else f"toutes les {heures} heures"
 
 
+#: Mois abreges a la francaise, pour les dates lues dans une phrase.
+MOIS = (
+    "janv.", "févr.", "mars", "avr.", "mai", "juin",
+    "juil.", "août", "sept.", "oct.", "nov.", "déc.",
+)  # fmt: skip
+
+
+def moment_lisible(moment) -> str:
+    """Un horodatage UTC ecrit comme dans une phrase : "14 sept. à 23 h 43 UTC"."""
+    return f"{moment.day} {MOIS[moment.month - 1]} à {moment:%H} h {moment:%M} UTC"
+
+
+def anciennete(minutes: float) -> str:
+    """Une duree ecoulee, a la granularite qui se lit : minutes, heures, jours."""
+    if minutes < 90:
+        return f"{minutes:.0f} min"
+    heures = minutes / 60
+    if heures < 48:
+        return f"{heures:.0f} h"
+    return f"{heures / 24:.0f} jours"
+
+
 def phase_label(value: str) -> str:
     """Libellé affichable d'une phase de vol (identité si inconnue)."""
     return PHASE_LABELS.get(value, value)
@@ -164,11 +306,8 @@ def phase_label(value: str) -> str:
 #: l'hexadécimal). Mêmes teintes que PHASE_COLOURS, pour que la carte et les
 #: graphes racontent la même chose.
 PHASE_RGB = {
-    "croisiere": (34, 211, 238),
-    "montee": (52, 211, 153),
-    "descente": (251, 191, 36),
-    "sol": (120, 140, 170),
-    "inconnu": (90, 105, 130),
+    phase: tuple(int(teinte[i : i + 2], 16) for i in (1, 3, 5))
+    for phase, teinte in PHASE_COLOURS.items()
 }
 
 #: Taille des silhouettes d'avion, en pixels (constante quel que soit le
@@ -183,337 +322,276 @@ UNKNOWN = {"-", "Inconnu"}
 
 
 # ---------------------------------------------------------------------------
-# Thème (cockpit / HUD)
+# Thème (carte aéronautique)
 # ---------------------------------------------------------------------------
 THEME_CSS = """
-/* Feuille de style du tableau de bord, ecrite comme un SYSTEME.
+/* Feuille de style du tableau de bord : la CARTE AERONAUTIQUE.
 
-   Ce fichier a d'abord grandi par accretion : chaque troncature corrigee
-   ajoutait une taille, chaque respiration ajoutait un espacement. L'audit
-   donnait 23 tailles de police, 7 rayons de bordure, 10 valeurs de padding
-   et 14 couleurs en dur. Des valeurs separees par des ecarts que l'oeil ne
-   percoit pas, mais qui empechent tout rythme.
+   La version precedente habillait le projet en ecran sombre, degrades cyan
+   et violet, pastilles et etincelles : le costume de n'importe quel produit
+   "IA" de l'annee, qui ne disait rien du sujet. Celle-ci emprunte au
+   vocabulaire des cartes VFR et des fiches de controle : papier clair,
+   encre bleu nuit, filets fins, magenta pour la donnee, etiquettes en
+   caracteres etroits comme les annotations d'une carte.
 
-   Trois regles desormais.
+   Quatre regles.
 
-   1. TOUT passe par un jeton. Aucune valeur en dur dans les regles : si une
-      taille manque, on la choisit dans l'echelle, on n'en invente pas une.
-   2. L'accent est reserve au SENS. Le cyan marquait auparavant les bordures,
-      les lueurs, les boutons, les filets decoratifs - present partout, il ne
-      signalait plus rien. Il ne sert plus qu'a trois choses : l'element
-      actif, le focus, et la donnee. Le decor est gris.
-   3. La hierarchie se fait par la taille, la graisse et l'espace, jamais par
-      la lueur.
+   1. TOUT passe par un jeton. Si une taille manque, on la choisit dans
+      l'echelle, on n'en invente pas une.
+   2. Deux couleurs de SENS, pas de decor. Le magenta marque la donnee et
+      l'element actif ; le bleu OACI marque ce qu'un modele a REDIGE. Le
+      lecteur distingue ainsi toujours le calcule du redige.
+   3. La hierarchie se fait par la taille, la chasse et la graisse :
+      Archivo large pour les titres, normal pour le texte, etroit pour les
+      etiquettes. Pas de capitales espacees, pas de monospace hors du code.
+   4. Les filets structurent, les boites sont rares. Un filet d'encre ouvre
+      une section, un filet gris separe ses parties.
 */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Orbitron:wght@700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900;1,62..125,100..900&family=JetBrains+Mono:wght@400;500&display=swap');
 
 :root{
-  /* -- echelle typographique : sept valeurs, rapport ~1.2 -------------- */
-  --t-xs:   0.6875rem;   /* 11px - etiquettes, mentions              */
-  --t-sm:   0.8125rem;   /* 13px - legendes, texte secondaire        */
-  --t-base: 0.9375rem;   /* 15px - corps                             */
-  --t-md:   1.0625rem;   /* 17px - titres de section                 */
-  --t-lg:   1.375rem;    /* 22px - chiffres secondaires              */
-  --t-xl:   2rem;        /* 32px - valeurs d'indicateurs             */
-  --t-hero: 2.375rem;    /* 38px - logotype, et lui seul             */
+  /* -- echelle typographique classique (12, 14, 16, 18, 24, 36, 52) ---- */
+  --t-xs:   0.75rem;
+  --t-sm:   0.875rem;
+  --t-base: 1rem;
+  --t-md:   1.125rem;
+  --t-lg:   1.5rem;
+  --t-xl:   2.25rem;
+  --t-hero: 3.25rem;
+
+  /* -- chasse d'Archivo (axe variable wdth) ---------------------------- */
+  --wide: 125%;
+  --semi: 112%;
+  --cond: 85%;
 
   /* -- espacement : une echelle de 4 ----------------------------------- */
   --s-0: 2px;  --s-1: 4px;  --s-2: 8px;  --s-3: 12px;
-  --s-4: 16px; --s-5: 24px; --s-6: 32px;
+  --s-4: 16px; --s-5: 24px; --s-6: 32px; --s-7: 48px;
 
-  /* -- rayons : deux valeurs, pas sept --------------------------------- */
-  --r: 10px;
-  --r-pill: 999px;
+  /* -- un seul rayon, presque droit : une carte n'a pas de coins ronds -- */
+  --r: 3px;
 
-  /* -- fonds : trois profondeurs --------------------------------------- */
-  --bg:      #05070c;
-  --surface: #0b0f17;
-  --raised:  #10151f;
+  /* -- papier et encre -------------------------------------------------- */
+  --bg:      #F2F4F1;
+  --surface: #FAFBF9;
+  --raised:  #FFFFFF;
+  --ink:     #16212C;
+  --text:    #16212C;
+  --muted:   #4E5A66;
+  --dim:     #66717B;
+  --line:        #D3D9D8;
+  --line-strong: #A9B3B5;
 
-  /* -- traits et texte : neutres. Une bordure ne porte pas de sens, donc
-        elle ne porte pas de couleur. -------------------------------------- */
-  --line:       rgba(255,255,255,0.08);
-  --line-strong:rgba(255,255,255,0.14);
-  --text:  #e8edf5;
-  --muted: #9aa7bd;
-  --dim:   #6d7a90;
-
-  /* -- accent : un seul, et seulement pour l'actif, le focus, la donnee -- */
-  --accent:      #22d3ee;
-  --accent-soft: rgba(34,211,238,0.10);
-
-  /* -- couleurs de STATUT : elles disent quelque chose, elles restent --- */
-  --ok:   #34d399;
-  --warn: #fbbf24;
-  --err:  #fb7185;
+  /* -- sens -------------------------------------------------------------- */
+  --accent:      #A1185A;
+  --accent-soft: rgba(161,24,90,0.08);
+  --ai:          #1C5A9C;
+  --ai-soft:     rgba(28,90,156,0.07);
+  --ok:   #2E7A4E;
+  --warn: #9A6514;
+  --err:  #B3261E;
+  --code-bg: #E8ECE8;
 }
 
 /* ------------------------------------------------------------------ */
-/* Fond                                                                */
+/* Fond et gabarit                                                     */
 /* ------------------------------------------------------------------ */
-.stApp{ background:var(--bg); }
-
-/* Grille technique, tres discrete : elle donne une texture sans devenir
-   un motif. Neutre, donc elle ne consomme pas l'accent. */
-.stApp::before{
-  content:""; position:fixed; inset:0; pointer-events:none; z-index:0;
-  background-image:
-    linear-gradient(rgba(255,255,255,0.022) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255,255,255,0.022) 1px, transparent 1px);
-  background-size:48px 48px;
-  -webkit-mask-image: radial-gradient(ellipse at 50% 0%, black 20%, transparent 75%);
-          mask-image: radial-gradient(ellipse at 50% 0%, black 20%, transparent 75%);
-}
+/* Le fond de .stApp n'est PAS impose ici : c'est le theme de Streamlit qui le
+   pose (memes valeurs dans config.toml), et la sonde de theme le lit pour
+   savoir lequel est affiche. L'imposer, c'etait faire lire a la sonde sa
+   propre reponse. */
+[data-testid="stHeader"]{ background:var(--bg); border-bottom:1px solid var(--line); }
 .block-container{
-  position:relative; z-index:1; max-width:1440px;
-  padding-top:var(--s-5); padding-bottom:var(--s-6);
+  max-width:1280px; padding-top:calc(60px + var(--s-6)); padding-bottom:var(--s-7);
 }
 
 /* ------------------------------------------------------------------ */
 /* Typographie                                                         */
 /* ------------------------------------------------------------------ */
-body, .stApp, p, span, label, li, div[data-testid="stMarkdownContainer"]{
-  color:var(--text); font-family:'Inter','Segoe UI',sans-serif;
-  font-size:var(--t-base); line-height:1.6;
+.stApp{ color:var(--text); font-family:'Archivo',sans-serif; }
+p, li{ font-size:var(--t-base); line-height:1.55; }
+h1,h2,h3{
+  font-family:'Archivo',sans-serif !important; color:var(--ink);
+  text-transform:none; letter-spacing:-0.01em;
 }
-
-h1,h2,h3{ font-family:'Inter','Segoe UI',sans-serif !important; }
-h2,h3{
-  color:var(--text); font-weight:600; letter-spacing:.06em;
-  text-transform:uppercase; line-height:1.3;
-  margin:0 0 var(--s-3);
-}
-h2{ font-size:var(--t-md); }
-h3{ font-size:var(--t-base); }
+h2{ font-size:var(--t-lg) !important; font-weight:650; font-stretch:var(--semi);
+  line-height:1.2; margin:0 0 var(--s-3); }
+h3{ font-size:var(--t-md) !important; font-weight:600; line-height:1.3;
+  margin:0 0 var(--s-3); }
+code{ font-family:'JetBrains Mono',monospace; }
 
 /* ------------------------------------------------------------------ */
-/* En-tete                                                             */
+/* En-tete du projet                                                   */
 /* ------------------------------------------------------------------ */
-.hud{
-  border:1px solid var(--line); border-radius:var(--r);
-  padding:var(--s-5); margin-bottom:var(--s-3);
-  background:var(--surface);
-  display:flex; align-items:center; justify-content:space-between;
-  flex-wrap:wrap; gap:var(--s-3);
+.mast{
+  display:flex; align-items:baseline; justify-content:space-between;
+  gap:var(--s-3) var(--s-6); flex-wrap:wrap;
+  padding-bottom:var(--s-3); margin-bottom:var(--s-7);
+  border-bottom:2px solid var(--ink);
 }
-/* Le logotype garde Orbitron - c'est l'identite du projet - mais sans le
-   halo, qui faisait basculer l'ensemble du cote decoratif. */
-.hud-title{
-  font-family:'Orbitron',sans-serif; font-weight:700;
-  font-size:var(--t-hero); letter-spacing:.14em;
-  color:var(--text); margin:0;
+.mast-name{
+  font-stretch:var(--wide); font-weight:800; font-size:var(--t-lg);
+  letter-spacing:-0.01em; color:var(--ink); line-height:1;
 }
-.hud-sub{
-  font-family:'JetBrains Mono',monospace; color:var(--muted);
-  font-size:var(--t-xs); letter-spacing:.1em; margin-top:var(--s-1);
-}
-.hud-badge{
-  font-family:'JetBrains Mono',monospace; font-size:var(--t-xs);
-  letter-spacing:.08em; border:1px solid var(--line);
-  border-radius:var(--r-pill); padding:var(--s-2) var(--s-4);
-  color:var(--muted);
+.mast-desc{ max-width:64ch; margin:0; color:var(--muted); font-size:var(--t-sm); }
+
+/* Le titre de la page est une PHRASE, composee en grand : c'est le chiffre
+   du releve dit en francais, pas un indicateur sous une etiquette. */
+.lead-title{
+  font-stretch:var(--wide); font-weight:650; font-size:var(--t-hero);
+  line-height:1.04; letter-spacing:-0.025em; color:var(--ink);
+  max-width:20ch; margin:0 0 var(--s-4);
+  font-variant-numeric:lining-nums tabular-nums;
 }
 
 /* ------------------------------------------------------------------ */
-/* Bandeau de statut : ici la couleur DIT quelque chose                */
+/* Etat de la collecte : un carre de couleur, comme un symbole de carte */
 /* ------------------------------------------------------------------ */
 .hud-status{
-  font-family:'JetBrains Mono',monospace; font-size:var(--t-sm);
-  border-radius:var(--r); padding:var(--s-3) var(--s-4);
-  margin:0 0 var(--s-4); border:1px solid var(--line);
-  background:var(--surface); display:flex; align-items:center; gap:var(--s-3);
+  max-width:76ch; margin:0 0 var(--s-6);
+  color:var(--muted); font-size:var(--t-sm); line-height:1.5;
 }
-/* Le point clignote via `opacity`, propriete composee par le GPU :
-   contrairement a une animation d'ombre, elle ne declenche aucun repaint. */
-.hud-status .dot{
-  width:8px; height:8px; border-radius:50%; flex:none;
-  animation:blink 2.4s ease-in-out infinite; will-change:opacity;
-}
-@keyframes blink{ 0%,100%{opacity:1;} 50%{opacity:.4;} }
-.hud-status.ok{   color:var(--ok);   } .hud-status.ok .dot{   background:var(--ok);   }
-.hud-status.warn{ color:var(--warn); } .hud-status.warn .dot{ background:var(--warn); }
-.hud-status.err{  color:var(--err);  } .hud-status.err .dot{  background:var(--err);  }
+.hud-status .dot{ display:inline-block; width:9px; height:9px; margin-right:var(--s-2); }
+.hud-status b{ color:var(--ink); font-weight:600; }
+.hud-status.ok .dot{ background:var(--ok); }
+.hud-status.warn .dot{ background:var(--warn); }
+.hud-status.err .dot{ background:var(--err); }
+.hud-status.err b{ color:var(--err); }
 
 /* ------------------------------------------------------------------ */
-/* Indicateurs                                                         */
-/* ------------------------------------------------------------------ */
-[data-testid="stMetric"]{
-  background:var(--surface); border:1px solid var(--line);
-  border-radius:var(--r); padding:var(--s-4);
-  transition:border-color .15s ease, background .15s ease;
-}
-/* Au survol, la bordure s'eclaircit. Pas de deplacement, pas de lueur :
-   un tableau de bord n'a pas a bouger sous le curseur. */
-[data-testid="stMetric"]:hover{
-  border-color:var(--line-strong); background:var(--raised);
-}
-/* Chiffres en JetBrains Mono : chasse fixe et tabular-nums, donc les valeurs
-   restent alignees d'une carte a l'autre et ne "sautent" pas au
-   rafraichissement. */
-[data-testid="stMetricValue"]{
-  font-family:'JetBrains Mono',monospace !important; color:var(--text);
-  font-size:var(--t-xl); font-weight:500; line-height:1.15;
-  letter-spacing:-0.02em; font-variant-numeric:tabular-nums;
-}
-[data-testid="stMetricLabel"] p{
-  color:var(--dim) !important; text-transform:uppercase;
-  letter-spacing:.1em; font-size:var(--t-xs);
-  font-family:'Inter',sans-serif; font-weight:600;
-}
-
-/* ------------------------------------------------------------------ */
-/* Bandeau d'indicateurs                                               */
-/*                                                                     */
-/* Composition asymetrique : un indicateur vivant qui prend la place et */
-/* porte sa courbe, quatre cumuls compacts a cote. Cinq boites egales   */
-/* donnaient le meme poids visuel a ce qui bouge et a ce qui ne peut    */
-/* que monter.                                                         */
+/* Bandes d'indicateurs : des cases sur un filet, comme une fiche de    */
+/* progression de vol. Pas de cartes, pas d'ombres.                    */
 /* ------------------------------------------------------------------ */
 .kpi-band{
-  display:grid; grid-template-columns:minmax(280px,1fr) 2fr;
-  gap:var(--s-3); margin-bottom:var(--s-3);
+  display:grid; grid-template-columns:minmax(260px,1.2fr) 3fr;
+  border-top:1px solid var(--ink); border-bottom:1px solid var(--line);
+  margin-bottom:var(--s-2);
 }
-/* Quatre colonnes fixes et non `auto-fit` : la barre laterale ouverte
-   ampute assez la largeur pour que la quatrieme carte bascule a la ligne,
-   ce qui laissait un vide au lieu d'une rangee. Quatre cumuls tiennent
-   toujours, quitte a se resserrer. */
 .card-grid{
-  display:grid; grid-template-columns:repeat(4,1fr); gap:var(--s-3);
+  display:grid; grid-template-columns:repeat(4,1fr);
+  border-top:1px solid var(--ink); border-bottom:1px solid var(--line);
+  margin-bottom:var(--s-3);
 }
+.kpi-band .card-grid{ border:none; border-left:1px solid var(--line); margin:0; }
 .card{
-  background:var(--surface); border:1px solid var(--line);
-  border-radius:var(--r); padding:var(--s-4);
-  display:flex; flex-direction:column; gap:var(--s-1);
-  transition:border-color .15s ease;
+  display:flex; flex-direction:column; gap:var(--s-1); min-width:0;
+  padding:var(--s-3) var(--s-4) var(--s-4);
 }
-.card:hover{ border-color:var(--line-strong); }
-.card-hero{ justify-content:space-between; }
-.card-label{
-  color:var(--dim); text-transform:uppercase; letter-spacing:.1em;
-  font-size:var(--t-xs); font-weight:600;
-}
+.card + .card{ border-left:1px solid var(--line); }
+.card-grid > .card:first-child, .kpi-band > .card:first-child{ padding-left:0; }
+.kpi-band .card-grid > .card:first-child{ padding-left:var(--s-4); }
+.card-label{ color:var(--muted); font-size:var(--t-sm); font-stretch:var(--cond);
+  font-weight:500; }
 .card-row{ display:flex; align-items:baseline; gap:var(--s-3); flex-wrap:wrap; }
 .card-value{
-  font-family:'JetBrains Mono',monospace; color:var(--text);
-  font-size:var(--t-xl); font-weight:500; line-height:1.1;
-  letter-spacing:-0.02em; font-variant-numeric:tabular-nums;
+  color:var(--ink); font-stretch:var(--semi); font-weight:600;
+  font-size:var(--t-xl); line-height:1.1; letter-spacing:-0.02em;
+  font-variant-numeric:tabular-nums;
 }
 .card-value-sm{ font-size:var(--t-lg); }
 .card-note{ color:var(--dim); font-size:var(--t-xs); line-height:1.4; }
-
-/* La variation dit un SENS, pas un jugement : plus d'avions la nuit n'est
-   pas un progres. D'ou deux teintes neutres plutot que vert et rouge. */
-.delta{
-  font-family:'JetBrains Mono',monospace; font-size:var(--t-xs);
-  font-weight:500; padding:var(--s-0) var(--s-2);
-  border-radius:var(--r-pill); border:1px solid var(--line);
-}
+.delta{ font-size:var(--t-sm); font-weight:600; font-variant-numeric:tabular-nums; }
 .delta.up{ color:var(--accent); }
 .delta.down{ color:var(--muted); }
+.spark{ width:100%; height:36px; display:block; margin-top:var(--s-1); }
 
-.spark{ width:100%; height:40px; display:block; margin-top:var(--s-2); }
+[data-testid="stMetric"]{
+  border-top:1px solid var(--ink); padding:var(--s-3) 0 0; background:none;
+}
+[data-testid="stMetricValue"]{
+  color:var(--ink); font-stretch:var(--semi); font-weight:600;
+  font-size:var(--t-lg); line-height:1.15; font-variant-numeric:tabular-nums;
+}
+[data-testid="stMetricLabel"] p{
+  color:var(--muted) !important; font-size:var(--t-sm); font-stretch:var(--cond);
+}
+
+/* ------------------------------------------------------------------ */
+/* Lecture redigee par Claude (bleu = redige par un modele)             */
+/* ------------------------------------------------------------------ */
+.brief{
+  display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:var(--s-6);
+  margin:var(--s-6) 0 var(--s-7); padding-top:var(--s-4);
+  border-top:1px solid var(--ink);
+}
+.byline{ color:var(--ai); font-size:var(--t-sm); font-weight:600; margin:0 0 var(--s-2); }
+.brief-title{
+  font-stretch:var(--semi); font-weight:650; font-size:var(--t-lg); line-height:1.2;
+  letter-spacing:-0.015em; color:var(--ink); margin:0 0 var(--s-3);
+}
+.brief-lede{ color:var(--muted); margin:0; max-width:52ch; }
+.brief-note{ color:var(--dim); font-size:var(--t-xs); line-height:1.45;
+  margin:var(--s-4) 0 0; max-width:56ch; }
+.brief-points{ display:grid; grid-template-columns:1fr 1fr; column-gap:var(--s-5); margin:0; }
+.brief-point{ border-top:1px solid var(--line); padding:var(--s-3) 0 var(--s-4); }
+.brief-point:nth-child(-n+2){ border-top:none; padding-top:0; }
+.brief-point dt{ color:var(--muted); font-size:var(--t-sm); font-stretch:var(--cond);
+  font-weight:500; }
+.brief-point .v{ display:block; color:var(--ink); font-stretch:var(--semi); font-weight:600;
+  font-size:var(--t-lg); font-variant-numeric:tabular-nums; margin:var(--s-0) 0 var(--s-1); }
+.brief-point dd{ margin:0; color:var(--muted); font-size:var(--t-sm); line-height:1.45; }
 
 /* ------------------------------------------------------------------ */
 /* Elements Streamlit                                                  */
 /* ------------------------------------------------------------------ */
-hr{ border:none; height:1px; background:var(--line); margin:var(--s-5) 0; }
+hr{ border:none; height:1px; background:var(--line); margin:var(--s-6) 0; }
 
-[data-testid="stSidebar"]{
-  background:var(--surface); border-right:1px solid var(--line);
-}
-/* Streamlit anime le repli de la barre laterale sur 300 ms. Si un
-   rafraichissement automatique tombe pendant cette transition, l'ancien et le
-   nouveau contenu se superposent et le texte parait dedouble. Un fond opaque
-   sur le conteneur interne masque la couche du dessous pendant l'animation. */
+[data-testid="stSidebar"]{ background:var(--surface); border-right:1px solid var(--line); }
+/* Fond opaque sur le conteneur interne : un rafraichissement pendant
+   l'animation de repli superposait sinon l'ancien et le nouveau contenu. */
 [data-testid="stSidebar"] > div:first-child{ background:var(--surface); }
-[data-testid="stSidebar"] *{ color:var(--text); }
-[data-testid="stSidebar"] h2{
-  font-size:var(--t-xs); letter-spacing:.14em; color:var(--dim);
-}
-[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p{
-  font-size:var(--t-xs);
-}
+[data-testid="stSidebar"] h2{ font-size:var(--t-md) !important; }
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p{ font-size:var(--t-xs); }
 
-[data-testid="stDataFrame"]{
-  border:1px solid var(--line); border-radius:var(--r); overflow:hidden;
-}
+[data-testid="stDataFrame"]{ border:1px solid var(--line); border-radius:var(--r); overflow:hidden; }
+[data-testid="stDeckGlJsonChart"]{ border:1px solid var(--ink); }
 
 .stButton>button{
-  background:transparent; border:1px solid var(--line-strong); color:var(--text);
-  text-transform:uppercase; letter-spacing:.08em;
-  font-family:'Inter',sans-serif; font-weight:600; font-size:var(--t-xs);
-  border-radius:var(--r); padding:var(--s-2) var(--s-4);
-  transition:background .15s ease, border-color .15s ease;
+  background:var(--raised); border:1px solid var(--line-strong); color:var(--ink);
+  font-weight:600; font-size:var(--t-sm); border-radius:var(--r);
+  padding:var(--s-2) var(--s-4);
 }
-.stButton>button:hover{
-  background:var(--accent-soft); border-color:var(--accent); color:var(--text);
-}
+.stButton>button:hover{ border-color:var(--ink); color:var(--ink); background:var(--raised); }
+.stButton>button:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
 
-[data-testid="stAlert"]{
-  background:var(--surface) !important; border:1px solid var(--line);
-  border-radius:var(--r);
-}
-/* Legendes : Inter et non monospace. Le monospace sur du texte courant est
-   plus lent a lire ; on le reserve aux chiffres et aux identifiants. */
+[data-testid="stAlert"]{ border-radius:var(--r); }
 [data-testid="stCaptionContainer"] p{
-  color:var(--dim); font-family:'Inter',sans-serif;
-  font-size:var(--t-sm); line-height:1.55;
+  color:var(--muted); font-size:var(--t-sm); line-height:1.5; max-width:96ch;
 }
 [data-testid="stCaptionContainer"] code{
-  font-family:'JetBrains Mono',monospace; font-size:var(--t-xs);
-  color:var(--muted); background:rgba(255,255,255,0.05);
-  padding:var(--s-0) var(--s-1); border-radius:var(--s-1);
+  font-size:var(--t-xs); color:var(--ink); background:var(--code-bg);
+  padding:var(--s-0) var(--s-1); border-radius:var(--r);
 }
 [data-testid="stElementToolbar"]{ display:none; }
 
-/* ------------------------------------------------------------------ */
-/* Onglets                                                             */
-/* ------------------------------------------------------------------ */
+/* Onglets : un souligne magenta sous l'onglet actif, rien d'autre. */
 [data-testid="stTabs"] [role="tablist"]{
-  gap:var(--s-1); border-bottom:1px solid var(--line);
-  margin-bottom:var(--s-5);
+  gap:var(--s-5); border-bottom:1px solid var(--line); margin-bottom:var(--s-5);
 }
 [data-testid="stTabs"] [role="tab"]{
-  font-family:'Inter','Segoe UI',sans-serif; font-weight:600;
-  letter-spacing:.08em; text-transform:uppercase; font-size:var(--t-xs);
-  color:var(--dim); padding:var(--s-3) var(--s-4);
-  border-radius:var(--r) var(--r) 0 0;
-  transition:color .15s ease, background .15s ease;
+  font-stretch:var(--semi); font-weight:600; font-size:var(--t-base);
+  color:var(--muted); padding:var(--s-2) 0; background:none;
 }
-[data-testid="stTabs"] [role="tab"]:hover{
-  color:var(--text); background:rgba(255,255,255,0.03);
-}
-/* L'onglet actif : c'est un etat, donc il porte l'accent. */
-[data-testid="stTabs"] [role="tab"][aria-selected="true"]{
-  color:var(--accent); background:var(--accent-soft);
-}
-/* Le surlignage de l'onglet actif : Streamlit le dessine en rouge par
-   defaut, ce qui jure et suggere une erreur. */
-[data-testid="stTabs"] [data-baseweb="tab-highlight"]{ background:var(--accent); }
+[data-testid="stTabs"] [role="tab"] p{ font-size:var(--t-base); }
+[data-testid="stTabs"] [role="tab"]:hover{ color:var(--ink); }
+[data-testid="stTabs"] [role="tab"][aria-selected="true"]{ color:var(--ink); }
+[data-testid="stTabs"] [data-baseweb="tab-highlight"]{ background:var(--accent); height:3px; }
 [data-testid="stTabs"] [data-baseweb="tab-border"]{ background:transparent; }
 
-/* ------------------------------------------------------------------ */
-/* Sections repliees                                                   */
-/* ------------------------------------------------------------------ */
 [data-testid="stExpander"] details{
-  border:1px solid var(--line); border-radius:var(--r);
-  background:var(--surface);
+  border:1px solid var(--line); border-radius:var(--r); background:var(--surface);
 }
-[data-testid="stExpander"] summary p{
-  font-family:'Inter','Segoe UI',sans-serif; font-weight:600;
-  letter-spacing:.06em; text-transform:uppercase;
-  font-size:var(--t-base); color:var(--text);
+[data-testid="stExpander"] summary p{ font-weight:600; font-size:var(--t-sm); color:var(--ink); }
+
+/* Navigation en tete : souligne magenta sur la page courante. */
+[data-testid="stTopNavLink"], [data-testid="stNavLink"]{ border-radius:var(--r); }
+[data-testid="stTopNavLink"][aria-current="page"],
+[data-testid="stNavLink"][aria-current="page"]{
+  background:none; box-shadow:inset 0 -2px 0 var(--accent); border-radius:0;
 }
 
-/* ------------------------------------------------------------------ */
-/* Signes de la plateforme                                             */
-/*                                                                     */
-/* Le bandeau colore en haut de page, le petit bonhomme qui court       */
-/* pendant les calculs et le badge en bas a droite annoncent le         */
-/* framework avant d'annoncer le projet. Le menu, lui, reste : il porte */
-/* les reglages d'accessibilite du visiteur.                           */
-/* ------------------------------------------------------------------ */
+/* Signes de la plateforme : ils annoncent le framework avant le projet. */
 [data-testid="stDecoration"]{ display:none; }
 [data-testid="stStatusWidget"]{ display:none; }
 [data-testid="stAppViewBlockContainer"] > div:empty{ display:none; }
@@ -521,54 +599,148 @@ hr{ border:none; height:1px; background:var(--line); margin:var(--s-5) 0; }
 [class*="viewerBadge"]{ display:none !important; }
 
 /* ------------------------------------------------------------------ */
+/* Pages Copilote et Architecture                                      */
+/* ------------------------------------------------------------------ */
+.page-head{ margin:0 0 var(--s-7); padding-bottom:var(--s-5); border-bottom:2px solid var(--ink); }
+.page-title{
+  font-stretch:var(--wide); font-weight:650; font-size:2.75rem; line-height:1.06;
+  letter-spacing:-0.025em; color:var(--ink); margin:0 0 var(--s-3); max-width:22ch;
+}
+.page-lede{ color:var(--muted); font-size:var(--t-md); line-height:1.55; margin:0; max-width:64ch; }
+.page-note{
+  border-left:3px solid var(--line-strong); background:var(--surface);
+  padding:var(--s-3) var(--s-4); margin:0 0 var(--s-6); max-width:76ch;
+  color:var(--muted); font-size:var(--t-sm);
+}
+.page-note b{ color:var(--ink); }
+.page-note code, .panel code{ font-size:var(--t-xs); background:var(--code-bg); color:var(--ink);
+  padding:var(--s-0) var(--s-1); border-radius:var(--r); }
+.list-label{ font-weight:600; font-size:var(--t-sm); color:var(--muted); margin:0 0 var(--s-1); }
+
+/* Questions proposees : une liste a filets, pas une grille de cartes. */
+[class*="st-key-suggestion_"] button{
+  background:none; border:none; border-top:1px solid var(--line); border-radius:0;
+  justify-content:flex-start; align-items:flex-start; text-align:left;
+  min-height:0; padding:var(--s-3) 0 var(--s-4); color:var(--ink); font-weight:400;
+}
+[class*="st-key-suggestion_"] button > div,
+[class*="st-key-suggestion_"] button > div > span,
+[class*="st-key-suggestion_"] button [data-testid="stMarkdownContainer"]{
+  width:100%; justify-content:flex-start; text-align:left;
+}
+[class*="st-key-suggestion_"] button p{ text-align:left; font-size:var(--t-base); line-height:1.45; }
+[class*="st-key-suggestion_"] button strong{
+  display:block; color:var(--muted); font-size:var(--t-sm); font-weight:500;
+  font-stretch:var(--cond); margin-bottom:var(--s-1);
+}
+[class*="st-key-suggestion_"] button:hover:not(:disabled){
+  background:none; border-top-color:var(--ink); color:var(--accent);
+}
+[class*="st-key-suggestion_"] button:hover:not(:disabled) p{ color:var(--accent); }
+
+/* Un echange : la question composee comme un intertitre, la reponse en
+   texte courant, signee en bleu. */
+.turn-q{
+  font-stretch:var(--semi); font-weight:620; font-size:var(--t-lg); line-height:1.25;
+  letter-spacing:-0.01em; color:var(--ink);
+  border-top:1px solid var(--line); padding-top:var(--s-4); margin:var(--s-6) 0 var(--s-2);
+}
+.turn-meta{ color:var(--dim); font-size:var(--t-xs); font-variant-numeric:tabular-nums;
+  margin:var(--s-3) 0 var(--s-3); }
+.turn-error{ color:var(--err); border-left:3px solid var(--err); padding:var(--s-2) var(--s-3);
+  margin:0 0 var(--s-3); }
+[data-testid="stChatMessage"]{ background:transparent; padding:0; gap:0; }
+[data-testid="stChatMessageAvatarUser"],
+[data-testid="stChatMessageAvatarAssistant"],
+[data-testid="stChatMessageAvatarCustom"]{ display:none; }
+[data-testid="stChatInput"]{
+  border-radius:var(--r) !important; border:1px solid var(--ink) !important;
+  background:var(--raised) !important;
+}
+[data-testid="stBottomBlockContainer"]{ background:var(--bg); max-width:1280px; margin:0 auto; }
+
+/* Demarche de l'agent : une suite reelle d'actions, donc numerotee. */
+.step{
+  display:grid; grid-template-columns:2ch 10rem minmax(0,1fr) auto; gap:var(--s-3);
+  align-items:baseline; border-top:1px solid var(--line);
+  padding:var(--s-2) 0; margin-top:var(--s-3); font-size:var(--t-sm);
+}
+.step-n, .step-time{ color:var(--dim); font-variant-numeric:tabular-nums; }
+.step-label{ font-weight:600; color:var(--ink); }
+.step.err .step-label{ color:var(--err); }
+.step-detail{ color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.thinking-label{ font-weight:600; font-size:var(--t-sm); color:var(--muted); margin-bottom:var(--s-1); }
+.thinking{
+  color:var(--muted); font-size:var(--t-sm); white-space:pre-wrap; max-height:220px; overflow:auto;
+  border-left:2px solid var(--line-strong); padding-left:var(--s-3); margin-bottom:var(--s-3);
+}
+
+/* Architecture */
+.arch-wrap{ background:var(--raised); border:1px solid var(--line); padding:var(--s-5);
+  margin:0 0 var(--s-7); overflow-x:auto; }
+.arch{ width:100%; min-width:760px; height:auto; display:block; }
+.panel{ border-top:1px solid var(--ink); padding-top:var(--s-3); margin-bottom:var(--s-5); }
+.panel-title{ font-stretch:var(--semi); font-weight:650; font-size:var(--t-md); color:var(--ink);
+  margin:0 0 var(--s-3); }
+.panel p, .panel li{ color:var(--muted); font-size:var(--t-sm); }
+.panel ul{ margin:0; padding-left:var(--s-4); }
+.panel li{ margin-bottom:var(--s-2); }
+.panel li b{ color:var(--ink); font-weight:600; }
+.section-title{ font-stretch:var(--semi); font-weight:650; font-size:var(--t-lg); color:var(--ink);
+  border-top:1px solid var(--ink); padding-top:var(--s-3); margin:var(--s-6) 0 var(--s-4); }
+
+/* ------------------------------------------------------------------ */
+/* Ecarts a la normale (calcul statistique, encre de donnee)           */
+/* ------------------------------------------------------------------ */
+.ecarts{
+  display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:var(--s-6);
+  margin:0 0 var(--s-6); padding-top:var(--s-4); border-top:1px solid var(--ink);
+}
+.ecarts .byline{ color:var(--muted); }
+.ecart-list{ list-style:none; margin:0; padding:0; }
+.ecart{
+  display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:var(--s-4);
+  border-top:1px solid var(--line); padding:var(--s-3) 0;
+}
+.ecart:first-child{ border-top:none; padding-top:0; }
+.ecart-nom{ color:var(--ink); font-weight:600; font-stretch:var(--semi); }
+.ecart-lieu{ color:var(--dim); font-size:var(--t-sm); font-stretch:var(--cond); }
+.ecart-detail{ grid-column:1 / -1; color:var(--muted); font-size:var(--t-sm); line-height:1.45; }
+.ecart-val{ font-stretch:var(--semi); font-weight:650; font-size:var(--t-lg);
+  font-variant-numeric:tabular-nums; text-align:right; line-height:1.1; }
+.ecart-val.haut{ color:var(--accent); }
+.ecart-val.bas{ color:var(--ink); }
+.ecart-val small{ display:block; font-size:var(--t-xs); font-weight:500; color:var(--dim);
+  font-stretch:var(--cond); }
+
+/* ------------------------------------------------------------------ */
 /* Petits ecrans                                                       */
-/*                                                                     */
-/* Streamlit fait passer chaque colonne en pleine largeur des que la   */
-/* place manque. Empilees telles quelles, les cinq cartes d'indicateurs*/
-/* occupaient a elles seules 470 pixels - plus de la moitie d'un ecran */
-/* de telephone avant d'avoir montre la moindre donnee. On les range   */
-/* donc par deux, on resserre les marges et on descend d'un cran dans  */
-/* l'echelle typographique. Aucune valeur nouvelle n'est inventee ici. */
 /* ------------------------------------------------------------------ */
 @media (max-width: 640px){
-
-  .block-container{
-    padding-top:var(--s-3);
-    padding-left:var(--s-3); padding-right:var(--s-3);
-  }
-
-  /* La grille de fond coute un repaint a chaque defilement pour un effet
-     invisible sur un ecran de cette taille. */
-  .stApp::before{ display:none; }
-
-  .hud{ padding:var(--s-4); }
-  .hud-title{ font-size:var(--t-lg); letter-spacing:.1em; }
-
-  h2{ font-size:var(--t-base); }
-  h3{ font-size:var(--t-sm); }
-
-  /* La bande d'indicateurs passe en une colonne, et les cumuls par deux :
-     quatre cartes cote a cote sur 375 pixels seraient illisibles. */
+  .block-container{ padding-top:calc(60px + var(--s-4)); padding-left:var(--s-3); padding-right:var(--s-3); }
+  .mast{ margin-bottom:var(--s-5); }
+  .lead-title{ font-size:2.125rem; }
+  .page-title{ font-size:var(--t-xl); }
+  h2{ font-size:var(--t-md) !important; }
   .kpi-band{ grid-template-columns:1fr; }
+  .kpi-band .card-grid{ border-left:none; border-top:1px solid var(--line); }
   .card-grid{ grid-template-columns:repeat(2,1fr); }
-  .card{ padding:var(--s-3); }
+  .card-grid > .card:nth-child(3){ border-left:none; padding-left:0; }
+  .card-grid > .card:nth-child(n+3){ border-top:1px solid var(--line); }
+  .kpi-band .card-grid > .card:first-child{ padding-left:0; }
   .card-value{ font-size:var(--t-lg); }
-  .card-value-sm{ font-size:var(--t-base); }
-
-  [data-testid="stMetricValue"]{ font-size:var(--t-lg) !important; }
-
-  /* Le tableau des aeroports a six colonnes : il defile lateralement dans
-     son propre cadre plutot que d'etirer la page. */
+  .card-value-sm{ font-size:var(--t-md); }
+  .brief, .ecarts{ grid-template-columns:1fr; gap:var(--s-4); }
+  .brief-points{ grid-template-columns:1fr; }
+  .brief-point:nth-child(2){ border-top:1px solid var(--line); padding-top:var(--s-3); }
   [data-testid="stDataFrame"]{ overflow-x:auto; }
-
-  /* Cinq onglets ne tiennent pas sur 375 pixels : ils defilent
-     horizontalement plutot que de se comprimer illisiblement. */
-  [data-testid="stTabs"] [role="tablist"]{ overflow-x:auto; flex-wrap:nowrap; }
-  [data-testid="stTabs"] [role="tab"]{
-    padding:var(--s-2) var(--s-3); letter-spacing:.04em; white-space:nowrap;
-  }
-
-  [data-testid="stExpander"] summary p{ font-size:var(--t-sm); }
+  [data-testid="stTabs"] [role="tablist"]{ overflow-x:auto; flex-wrap:nowrap; gap:var(--s-4); }
+  [data-testid="stTabs"] [role="tab"]{ white-space:nowrap; }
+  .step{ grid-template-columns:2ch minmax(0,1fr) auto; }
+  .step-detail{ display:none; }
+}
+@media (prefers-reduced-motion: reduce){
+  *{ transition:none !important; animation:none !important; }
 }
 """
 
@@ -593,8 +765,27 @@ def is_handheld() -> bool:
     return any(hint in agent for hint in HANDHELD_HINTS)
 
 
+def _variables_css(tokens: dict[str, str], selecteur: str) -> str:
+    """Bloc de variables qui remplace les encres de la carte par celles d'un jeu."""
+    correspondance = {
+        "bg": "bg", "surface": "surface", "raised": "raised", "ink": "text", "text": "text",
+        "muted": "muted", "dim": "dim", "line": "line", "line-strong": "line_strong",
+        "accent": "accent", "accent-soft": "accent_soft", "ai": "blue",
+        "ok": "ok", "warn": "warn", "err": "err", "code-bg": "code_bg",
+    }  # fmt: skip
+    lignes = [f"--{nom}:{tokens[cle]};" for nom, cle in correspondance.items()]
+    if tokens is TOKENS_NUIT:
+        lignes.append("--ai-soft:rgba(125,170,227,0.10);")
+    return selecteur + "{" + "".join(lignes) + "}"
+
+
 def inject_theme() -> None:
-    st.markdown(f"<style>{THEME_CSS}</style>", unsafe_allow_html=True)
+    # Les encres de nuit dependent de l'attribut pose par la sonde, pas du
+    # theme que le serveur croit actif : la page bascule a l'instant meme ou
+    # le lecteur change de theme, et jamais a moitie.
+    nuit = _variables_css(TOKENS_NUIT, 'html[data-skytrace="dark"]')
+    cache = ".st-key-sonde_theme{display:none}"
+    st.markdown(f"<style>{THEME_CSS}{nuit}{cache}</style>", unsafe_allow_html=True)
 
 
 @st.cache_resource(show_spinner=False)
@@ -741,7 +932,7 @@ def hero_card(
         classe = "up" if delta > 0 else "down"
 
     variation = (
-        f'<span class="delta {classe}">{fleche} {abs(delta):.1f} %</span>'
+        f'<span class="delta {classe}">{fleche} {abs(delta):.1f} %</span>'.replace(".", ",")
         if delta is not None and abs(delta) >= 0.1
         else ""
     )
@@ -783,33 +974,33 @@ def style_fig(fig, height: int | None = None):
     """Applique le thème du tableau de bord à une figure Plotly.
 
     Choix de lisibilité plutôt que d'effet : grille discrète (elle guide sans
-    concurrencer la donnée), axes en Inter, valeurs en JetBrains Mono avec
-    chiffres tabulaires, et infobulle contrastée.
+    concurrencer la donnée), tout en Archivo, et infobulle blanche cerclée
+    d'encre, comme une étiquette de carte.
     """
     axis = {
-        "gridcolor": "rgba(255,255,255,0.06)",
-        "zerolinecolor": "rgba(255,255,255,0.10)",
-        "linecolor": "rgba(255,255,255,0.10)",
-        "tickfont": {"family": "JetBrains Mono, monospace", "size": 11, "color": TOKENS["muted"]},
-        "title": {"font": {"family": "Inter, sans-serif", "size": 12, "color": TOKENS["dim"]}},
+        "gridcolor": TOKENS["grid"],
+        "zerolinecolor": TOKENS["line_strong"],
+        "linecolor": TOKENS["line_strong"],
+        "tickfont": {"family": "Archivo, sans-serif", "size": 12, "color": TOKENS["muted"]},
+        "title": {"font": {"family": "Archivo, sans-serif", "size": 12, "color": TOKENS["dim"]}},
     }
     fig.update_layout(
-        template="plotly_dark",
+        template=TOKENS["plotly"],
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
-        colorway=NEON,
-        font={"family": "Inter, sans-serif", "color": TOKENS["muted"], "size": 12},
+        colorway=PALETTE,
+        font={"family": "Archivo, sans-serif", "color": TOKENS["muted"], "size": 12},
         margin={"l": 8, "r": 8, "t": 14, "b": 6},
         xaxis=axis,
         yaxis=axis,
         legend={
             "bgcolor": "rgba(0,0,0,0)",
-            "font": {"family": "Inter, sans-serif", "size": 11, "color": TOKENS["muted"]},
+            "font": {"family": "Archivo, sans-serif", "size": 12, "color": TOKENS["muted"]},
         },
         hoverlabel={
             "bgcolor": TOKENS["raised"],
-            "bordercolor": TOKENS["accent"],
-            "font": {"family": "JetBrains Mono, monospace", "size": 12, "color": TOKENS["text"]},
+            "bordercolor": TOKENS["text"],
+            "font": {"family": "Archivo, sans-serif", "size": 13, "color": TOKENS["text"]},
         },
     )
     # Le titre n'est stylé QUE s'il existe. Toucher au titre d'une figure qui
@@ -818,7 +1009,7 @@ def style_fig(fig, height: int | None = None):
     # l'absence de texte est sérialisée en `undefined` puis rendue telle quelle.
     if fig.layout.title.text:
         fig.update_layout(
-            title_font={"family": "Inter, sans-serif", "size": 13, "color": TOKENS["text"]}
+            title_font={"family": "Archivo, sans-serif", "size": 14, "color": TOKENS["text"]}
         )
 
     if height:
@@ -1130,65 +1321,81 @@ def display_region() -> str:
 
 inject_theme()
 
-st.markdown(
-    f"""
-    <div class="hud">
-      <div>
-        <div class="hud-title">SKYTRACE</div>
-        <div class="hud-sub">ADS-B LIVE RADAR // ZONE {display_region().upper()} // COUCHE MARTS</div>
-      </div>
-      <div class="hud-badge">OPENSKY &middot; OURAIRPORTS &middot; OPEN-METEO &middot; OPENFLIGHTS</div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
 
-with st.sidebar:
-    st.header("Console")
-    auto_refresh = st.toggle(
-        "Rafraîchissement auto",
-        value=True,
-        help=(
-            "Recharge la page périodiquement. Le pipeline étant batch, de "
-            "nouvelles données n'apparaissent qu'après une exécution planifiée."
-        ),
-    )
-    # Deux familles d'intervalles : les courts (15 s à 5 min) servent au
-    # développement et à la surveillance rapprochée ; les longs (30 min à 24 h)
-    # correspondent à la cadence réelle de la collecte, au-delà de laquelle
-    # recharger plus souvent n'apporte aucune donnée nouvelle.
-    interval_choices = {
-        "15 s": 15,
-        "30 s": 30,
-        "1 min": 60,
-        "5 min": 300,
-        "30 min": 1800,
-        "60 min": 3600,
-        "6 h": 21600,
-        "12 h": 43200,
-        "24 h": 86400,
-    }
-    interval_label = st.selectbox(
-        "Intervalle",
-        options=list(interval_choices),
-        index=2,
-        disabled=not auto_refresh,
-        help=(
-            "Cadence de rechargement de la page. La collecte, elle, tourne "
-            "une fois par heure : au-delà, aucune donnée nouvelle n'arrive."
-        ),
-    )
-    interval_seconds = interval_choices[interval_label]
+def render_hero() -> None:
+    """En-tete du projet, sur la page Radar seulement.
 
-    if st.button("Recharger maintenant", width="stretch"):
-        st.cache_data.clear()
-        st.rerun()
-
-    st.divider()
-    st.caption(
-        f"Collecte planifiée {cadence_lisible(SCHEDULE_MINUTES)} "
-        "(GitHub Actions en production, Dagster en local)."
+    Une ligne : le nom, et ce que fait le projet dit en une phrase. Les
+    technologies sont decrites dans l'onglet Architecture ; les aligner ici
+    en pastilles faisait de l'en-tete un CV plutot qu'une page.
+    """
+    st.markdown(
+        """
+        <div class="mast">
+          <div class="mast-name">SkyTrace</div>
+          <p class="mast-desc">Les positions ADS-B des avions du monde entier, relevées
+          chaque heure par le réseau OpenSky, modélisées avec dbt dans DuckDB, et
+          interrogeables en français avec Claude.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
+
+
+def console_controls() -> tuple[bool, int]:
+    """Commandes de rafraichissement, propres a la page Radar.
+
+    Elles vivaient au niveau du script ; avec la navigation en pages, elles
+    seraient apparues aussi sur le copilote, ou un rechargement automatique
+    interromprait une analyse en cours.
+    """
+    with st.sidebar:
+        st.header("Actualisation")
+        auto_refresh = st.toggle(
+            "Rafraîchissement auto",
+            value=True,
+            help=(
+                "Recharge la page périodiquement. Le pipeline étant batch, de "
+                "nouvelles données n'apparaissent qu'après une exécution planifiée."
+            ),
+        )
+        # Deux familles d'intervalles : les courts (15 s à 5 min) servent au
+        # développement et à la surveillance rapprochée ; les longs (30 min à
+        # 24 h) correspondent à la cadence réelle de la collecte, au-delà de
+        # laquelle recharger plus souvent n'apporte aucune donnée nouvelle.
+        interval_choices = {
+            "15 s": 15,
+            "30 s": 30,
+            "1 min": 60,
+            "5 min": 300,
+            "30 min": 1800,
+            "60 min": 3600,
+            "6 h": 21600,
+            "12 h": 43200,
+            "24 h": 86400,
+        }
+        interval_label = st.selectbox(
+            "Intervalle",
+            options=list(interval_choices),
+            index=2,
+            disabled=not auto_refresh,
+            help=(
+                "Cadence de rechargement de la page. La collecte, elle, tourne "
+                "une fois par heure : au-delà, aucune donnée nouvelle n'arrive."
+            ),
+        )
+
+        if st.button("Recharger maintenant", width="stretch"):
+            st.cache_data.clear()
+            st.rerun()
+
+        st.divider()
+        st.caption(
+            f"Collecte planifiée {cadence_lisible(SCHEDULE_MINUTES)} "
+            "(GitHub Actions en production, Dagster en local)."
+        )
+    return auto_refresh, interval_choices[interval_label]
+
 
 # Construction INITIALE, indispensable avant la vérification d'état qui suit :
 # sur un environnement neuf (Streamlit Cloud), l'entrepôt n'existe pas encore
@@ -1500,7 +1707,7 @@ def render_aircraft_card(selection, positions: pd.DataFrame) -> None:
             else ""
         )
         st.markdown(
-            "<div style='font-family:JetBrains Mono,monospace;"
+            "<div style='font-family:Archivo,sans-serif;"
             "font-size:var(--t-lg);color:var(--text)'>"
             f"{title}{badge}</div>"
             f"<div style='color:var(--muted);margin-bottom:var(--s-3)'>{subtitle}</div>",
@@ -1542,7 +1749,7 @@ def render_aircraft_card(selection, positions: pd.DataFrame) -> None:
 EMERGENCY_STYLE = {
     "urgence generale": ("Urgence", TOKENS["err"]),
     "panne radio": ("Panne radio", TOKENS["warn"]),
-    "detournement": ("Détournement", TOKENS["violet"]),
+    "detournement": ("Détournement", TOKENS["blue"]),
 }
 
 
@@ -1775,13 +1982,6 @@ def render_filter_bar() -> None:
     st.markdown(f"Filtres actifs : {resume}")
 
 
-# Le panneau de filtres interroge l'entrepôt pour proposer les valeurs
-# existantes : il ne peut donc être construit qu'une fois celui-ci prêt.
-# Il vit hors du fragment, dans le corps du script, pour qu'un changement de
-# filtre rejoue la page entière et non le seul bloc de rendu.
-render_filter_panel()
-
-
 # ---------------------------------------------------------------------------
 # Rendu
 # ---------------------------------------------------------------------------
@@ -1854,7 +2054,7 @@ def render_snapshot_series() -> None:
 def render_radar() -> None:
     """Carte du dernier relevé, fiche appareil et répartition des phases."""
     # -- Carte du dernier relevé -------------------------------------------
-    st.subheader("Radar // dernier relevé")
+    st.subheader("Dernier relevé")
 
     # Jointure avec la dimension aéronef : elle apporte le constructeur et la
     # compagnie, qui servent de dimensions de filtrage sur la carte.
@@ -1982,13 +2182,13 @@ def render_radar() -> None:
                 get_size=AIRCRAFT_ICON_SIZE,
                 size_min_pixels=5,
                 size_max_pixels=AIRCRAFT_ICON_SIZE,
-                opacity=0.85,
+                opacity=0.9,
                 pickable=True,
                 # Surbrillance au survol, calculée sur le GPU : le retour est
                 # immédiat, sans aller-retour avec le serveur. On sait ce que
                 # l'on s'apprête à sélectionner avant de cliquer.
                 auto_highlight=True,
-                highlight_color=[255, 255, 255, 220],
+                highlight_color=[22, 33, 44, 255],
             )
             # `on_select` rend le calque cliquable : contrairement aux
             # camemberts Plotly, deck.gl expose bien l'objet sélectionné.
@@ -1999,20 +2199,20 @@ def render_radar() -> None:
                     longitude=float(plotted["longitude"].median()),
                     zoom=zoom,
                 ),
-                map_style=pdk.map_styles.CARTO_DARK,
+                map_style=pdk.map_styles.CARTO_DARK if NUIT else pdk.map_styles.CARTO_LIGHT,
                 tooltip={
                     "html": (
                         "<b>{callsign}</b><br/>{origin_country}"
-                        "<br/>{altitude_txt} &middot; {vitesse_txt}"
+                        "<br/>{altitude_txt}, {vitesse_txt}"
                         "<br/><span style='opacity:.7'>{flight_phase}</span>"
                     ),
                     "style": {
                         "backgroundColor": TOKENS["raised"],
                         "color": TOKENS["text"],
-                        "fontFamily": "Inter, sans-serif",
-                        "fontSize": "12px",
-                        "border": f"1px solid {TOKENS['accent']}",
-                        "borderRadius": "8px",
+                        "fontFamily": "Archivo, sans-serif",
+                        "fontSize": "13px",
+                        "border": f"1px solid {TOKENS['text']}",
+                        "borderRadius": "3px",
                     },
                 },
             )
@@ -2095,7 +2295,7 @@ def render_radar() -> None:
             )
             barres.update_traces(
                 textposition="outside",
-                textfont={"family": "JetBrains Mono, monospace", "size": 10},
+                textfont={"family": "Archivo, sans-serif", "size": 10},
                 # La part filtrée garde son opacité pleine, les autres
                 # s'effacent : le filtre actif se voit sur le graphe lui-même.
                 marker={
@@ -2109,10 +2309,11 @@ def render_radar() -> None:
             style_fig(barres, height=240)
             barres.update_layout(
                 showlegend=False,
-                margin={"l": 0, "r": 64, "t": 4, "b": 0},
+                margin={"l": 4, "r": 72, "t": 4, "b": 0},
                 bargap=0.35,
             )
             barres.update_xaxes(visible=False)
+            barres.update_yaxes(automargin=True, ticklabelstandoff=6)
             st.plotly_chart(barres, width="stretch", config=chart_config())
 
             st.metric(
@@ -2150,7 +2351,7 @@ def render_hourly_trend() -> None:
         )
         trend.update_traces(
             line={"color": TOKENS["accent"], "width": 2.2},
-            fillcolor="rgba(0,229,255,0.14)",
+            fillcolor=TOKENS["accent_soft"],
         )
         style_fig(trend, height=300)
         st.plotly_chart(trend, width="stretch", config=chart_config())
@@ -2188,7 +2389,7 @@ def render_rankings() -> None:
         chart.update_traces(
             marker={
                 "color": [
-                    TOKENS["ok"] if c == selected_country else TOKENS["accent"]
+                    TOKENS["text"] if c == selected_country else TOKENS["accent"]
                     for c in countries.sort_values("positions")["origin_country"]
                 ],
                 "opacity": 0.9,
@@ -2295,7 +2496,7 @@ def render_fleet() -> None:
             bar.update_traces(
                 marker={
                     "color": [
-                        TOKENS["accent"] if a == selected_airline else TOKENS["ok"]
+                        TOKENS["accent"] if a == selected_airline else TOKENS["blue"]
                         for a in here.sort_values("aeronefs")["airline_name"]
                     ],
                     "opacity": 0.9,
@@ -2361,7 +2562,7 @@ def render_fleet() -> None:
             )
             barres.update_traces(
                 textposition="outside",
-                textfont={"family": "JetBrains Mono, monospace", "size": 10},
+                textfont={"family": "Archivo, sans-serif", "size": 10},
                 marker={
                     "opacity": [
                         1.0 if (selected_maker is None or m == selected_maker) else 0.35
@@ -2425,9 +2626,9 @@ def render_fleet() -> None:
                 text="aeronefs",
             )
             model_chart.update_traces(
-                marker={"color": TOKENS["violet"], "opacity": 0.9},
+                marker={"color": TOKENS["blue"], "opacity": 0.9},
                 textposition="outside",
-                textfont={"color": TOKENS["muted"], "family": "JetBrains Mono, monospace"},
+                textfont={"color": TOKENS["muted"], "family": "Archivo, sans-serif"},
                 cliponaxis=False,
             )
             style_fig(model_chart, height=480)
@@ -2640,7 +2841,7 @@ def render_diurnal_cycle() -> None:
     )
     courbe.update_traces(
         line={"color": TOKENS["accent"], "width": 2.4},
-        fillcolor="rgba(34,211,238,0.14)",
+        fillcolor=TOKENS["accent_soft"],
     )
     style_fig(courbe, height=300)
     courbe.update_xaxes(dtick=3, ticksuffix=" h")
@@ -3141,11 +3342,11 @@ def render_method() -> None:
         st.markdown(LIMITES)
 
 
-@st.fragment(run_every=interval_seconds if auto_refresh else None)
 def render() -> None:
     """Corps du tableau de bord, réexécuté à chaque rafraîchissement.
 
-    Isolé dans un fragment : Streamlit ne rejoue que cette fonction, sans
+    Isolé dans un fragment (voir `page_radar`, qui l'enveloppe avec la
+    cadence choisie) : Streamlit ne rejoue que cette fonction, sans
     réinitialiser les commandes de la barre latérale.
 
     C'est aussi ICI que l'entrepôt est rafraîchi, et non dans le corps du
@@ -3217,41 +3418,12 @@ def _render_body() -> None:
     age_minutes = (datetime.now(UTC) - last_seen.to_pydatetime()).total_seconds() / 60
     span_hours = (overview["fin"] - overview["debut"]).total_seconds() / 3600
 
-    # Seuils calibrés sur le comportement RÉEL du cron GitHub Actions, pas sur
-    # sa cadence théorique : mesure faite sur ce dépôt, les écarts entre deux
-    # collectes vont de 50 min à plus de 3 h (GitHub exécute les crons "au
-    # mieux"). Des seuils calqués sur la cadence nominale afficheraient une
-    # alerte en permanence, ce qui reviendrait à n'alerter sur rien.
-    if age_minutes <= NOMINAL_MAX_MINUTES:
-        status_chip(
-            "ok",
-            f"SIGNAL NOMINAL // dernier relevé il y a {age_minutes:.0f} min "
-            f"({last_seen:%H:%M:%S} UTC)",
-        )
-    elif age_minutes <= DEGRADED_MAX_MINUTES:
-        status_chip(
-            "warn",
-            f"COLLECTE RETARDÉE // dernier relevé il y a {age_minutes:.0f} min "
-            f"({last_seen:%d/%m %H:%M} UTC) - le cron GitHub est fréquemment différé",
-        )
-    else:
-        status_chip(
-            "err",
-            f"SIGNAL PERDU // aucune donnée depuis {age_minutes / 60:.1f} h "
-            f"(dernier relevé {last_seen:%d/%m %H:%M} UTC, page rendue "
-            f"{datetime.now(UTC):%d/%m %H:%M} UTC) - "
-            "vérifier le workflow Collecte planifiée (onglet Actions)",
-        )
-
-    # -- Indicateurs -------------------------------------------------------
-    # Cinq boites identiques alignees ne hierarchisent rien : elles donnent le
-    # meme poids visuel a un chiffre qui respire et a quatre cumuls qui ne
-    # peuvent que monter. La composition est donc asymetrique - un indicateur
-    # vivant, large, avec son evolution et sa courbe ; quatre cumuls compacts
-    # a cote.
+    # "En vol" au sens strict : en l'air ET position fraiche. C'est la
+    # definition du jeu d'evaluation et de la lecture redigee par Claude ; le
+    # titre de la page ne peut pas en annoncer une autre.
     vol = load(
         """
-        select snapshot_at, count(*) as aeronefs
+        select snapshot_at, count(*) filter (where not is_on_ground) as aeronefs
         from marts.fct_aircraft_positions
         where not is_position_stale
         group by 1
@@ -3259,8 +3431,46 @@ def _render_body() -> None:
         limit 24
         """
     ).sort_values("snapshot_at")
-
     en_vol = int(vol["aeronefs"].iloc[-1]) if len(vol) else 0
+
+    # Le titre de la page est le releve lui-meme, dit en une phrase. Espace
+    # insecable dans le nombre : "8" et "291" ne doivent jamais se separer.
+    nombre = f"{en_vol:,}".replace(",", "\u00a0")
+    st.markdown(
+        f'<div class="lead-title" role="heading" aria-level="1">'
+        f"{nombre} avions en vol au dernier relevé</div>",
+        unsafe_allow_html=True,
+    )
+
+    # Seuils calibrés sur le comportement RÉEL du cron GitHub Actions, pas sur
+    # sa cadence théorique : mesure faite sur ce dépôt, les écarts entre deux
+    # collectes vont de 50 min à plus de 3 h (GitHub exécute les crons "au
+    # mieux"). Des seuils calqués sur la cadence nominale afficheraient une
+    # alerte en permanence, ce qui reviendrait à n'alerter sur rien.
+    quand = moment_lisible(last_seen)
+    if age_minutes <= NOMINAL_MAX_MINUTES:
+        status_chip(
+            "ok",
+            f"<b>Collecte à jour.</b> Dernier relevé il y a {anciennete(age_minutes)}, le {quand}.",
+        )
+    elif age_minutes <= DEGRADED_MAX_MINUTES:
+        status_chip(
+            "warn",
+            f"<b>Collecte en retard.</b> Dernier relevé il y a {anciennete(age_minutes)}, "
+            f"le {quand}. GitHub Actions diffère souvent les tâches planifiées.",
+        )
+    else:
+        status_chip(
+            "err",
+            f"<b>Collecte interrompue depuis {anciennete(age_minutes)}.</b> Les chiffres "
+            f"de cette page datent du dernier relevé reçu, le {quand}. Vérifier le "
+            "workflow « Collecte planifiée » dans GitHub Actions.",
+        )
+
+    # -- Indicateurs -------------------------------------------------------
+    # Une bande de cases sur un filet : l'evolution du nombre d'appareils en
+    # vol, seule valeur qui respire, puis quatre cumuls qui ne peuvent que
+    # monter.
     variation = None
     if len(vol) >= 2:
         precedent = int(vol["aeronefs"].iloc[-2])
@@ -3271,11 +3481,11 @@ def _render_body() -> None:
 
     cartes = (
         hero_card(
-            "Aéronefs en vol",
+            "En vol, sur les derniers relevés",
             f"{en_vol:,}".replace(",", " "),
             courbe=vol["aeronefs"].tolist(),
             delta=variation,
-            note=f"Dernier relevé, comparé au précédent · {len(vol)} relevés tracés",
+            note=f"Variation par rapport au relevé précédent. Courbe sur {len(vol)} relevés.",
         )
         + '<div class="card-grid">'
         + "".join(
@@ -3288,13 +3498,17 @@ def _render_body() -> None:
                 stat_card(
                     "Aéronefs distincts",
                     f"{int(overview['aeronefs']):,}".replace(",", " "),
-                    "jamais vus deux fois comptés",
+                    "chaque appareil compté une fois",
                 ),
                 stat_card(
-                    "Relevés", f"{int(overview['snapshots']):,}".replace(",", " "), "exécutions"
+                    "Relevés",
+                    f"{int(overview['snapshots']):,}".replace(",", " "),
+                    "collectes abouties",
                 ),
                 stat_card(
-                    "Aéroports actifs", f"{int(airports_active):,}".replace(",", " "), "survolés"
+                    "Aéroports actifs",
+                    f"{int(airports_active):,}".replace(",", " "),
+                    "au moins un passage",
                 ),
             ]
         )
@@ -3302,11 +3516,17 @@ def _render_body() -> None:
     )
 
     st.markdown(f'<div class="kpi-band">{cartes}</div>', unsafe_allow_html=True)
-    st.caption(
-        f"Profondeur d'historique : {span_hours:.0f} h. Les quatre cumuls ne "
-        "peuvent que croître ; seul le nombre d'aéronefs en vol varie d'un "
-        "relevé à l'autre, et c'est le seul qui porte une courbe."
-    )
+    st.caption(f"Historique couvert : {anciennete(span_hours * 60)} de relevés.")
+
+    # -- Briefing IA -------------------------------------------------------
+    # Une redaction par releve, partagee par toutes les sessions : la cle de
+    # cache est l'horodatage du dernier releve, pas l'heure de la page.
+    section("Lecture du relevé", render_briefing_card, f"{last_seen:%d/%m %H:%M}")
+
+    # -- Ecarts a la normale -----------------------------------------------
+    # Le briefing dit ce qui est grand ; cette section dit ce qui est
+    # inhabituel. Calcul SQL pur (fct_airport_daily_deviation), sans modele.
+    section("Écarts à la normale", render_ecarts)
 
     # -- Onglets -----------------------------------------------------------
     # La page atteignait six mille pixels de haut : tout y était, mais il
@@ -3366,4 +3586,214 @@ def _render_body() -> None:
     )
 
 
-render()
+# ---------------------------------------------------------------------------
+# Pages
+# ---------------------------------------------------------------------------
+# Le module des pages IA est voisin de ce script : Streamlit place le
+# repertoire du script en tete du chemin d'import.
+import copilote  # noqa: E402
+
+THEME = copilote.Theme(
+    tokens=TOKENS, style_fig=style_fig, chart_config=chart_config, palette=PALETTE
+)
+
+
+#: Fenetre des ecarts listes : une semaine de jours complets. Un seul jour
+#: laisserait la section vide la plupart du temps, ce qui est vrai mais
+#: n'apprend rien ; une semaine montre le fonctionnement sans noyer la liste.
+ECARTS_JOURS = 7
+ECARTS_MAX = 6
+
+
+def _decimal(valeur: float, decimales: int = 1) -> str:
+    return f"{valeur:,.{decimales}f}".replace(",", "\u00a0").replace(".", ",")
+
+
+def _jour_lisible(jour) -> str:
+    jour = pd.Timestamp(jour)
+    return f"{jour.day}{'er' if jour.day == 1 else ''} {MOIS[jour.month - 1]}"
+
+
+def render_ecarts() -> None:
+    """Aeroports dont l'activite s'est nettement ecartee de leur normale.
+
+    Le modele (fct_airport_daily_deviation) porte la statistique ; cette
+    fonction ne fait que choisir quoi montrer et le dire en francais.
+    """
+    try:
+        ecarts = load(
+            """
+            select airport_id, airport_label, airport_municipality, airport_iso_country,
+                   jour, presence_moyenne, presence_normale, ecart_relatif, score_ecart
+            from marts.fct_airport_daily_deviation
+            where est_inhabituel
+              and jour > (select max(jour) from marts.fct_airport_daily_deviation) - ?::integer
+            order by jour desc, abs(score_ecart) desc
+            """,
+            (ECARTS_JOURS,),
+        )
+        dernier = load("select max(jour) as j from marts.fct_airport_daily_deviation").iloc[0]["j"]
+    except duckdb.CatalogException:
+        # Entrepot construit avant l'ajout du modele : la section attend la
+        # prochaine reconstruction plutot que d'afficher une erreur.
+        return
+    if dernier is None or pd.isna(dernier):
+        return
+
+    # Un aeroport, une ligne : son ecart le plus recent, et le nombre de
+    # jours de la semaine ou il s'est ecarte. Une ligne par jour repetait les
+    # memes aeroports et noyait les autres.
+    jours_par_aeroport = ecarts.groupby("airport_id")["jour"].transform("count")
+    ecarts = ecarts.assign(jours=jours_par_aeroport).drop_duplicates("airport_id")
+
+    n = len(ecarts)
+    if n:
+        lede = (
+            f"Sur les sept jours complets jusqu'au {_jour_lisible(dernier)}, "
+            + (
+                f"{n} aéroports se sont nettement écartés de leur normale"
+                if n > 1
+                else "un aéroport s'est nettement écarté de sa normale"
+            )
+            + " des 28 jours précédents."
+        )
+    else:
+        lede = (
+            f"Sur les sept jours complets jusqu'au {_jour_lisible(dernier)}, aucun "
+            "aéroport ne s'est nettement écarté de sa normale des 28 jours précédents."
+        )
+
+    lignes = []
+    for ligne in ecarts.head(ECARTS_MAX).itertuples():
+        hausse = ligne.ecart_relatif > 0
+        if ligne.presence_moyenne == 0:
+            valeur, mot = "0", "aucun appareil"
+        else:
+            valeur = f"{'+' if hausse else '−'}{abs(ligne.ecart_relatif) * 100:.0f}\u00a0%"
+            mot = "plus chargé" if hausse else "plus calme"
+        lieu = ", ".join(
+            str(v) for v in (ligne.airport_municipality, ligne.airport_iso_country) if v
+        )
+        detail = (
+            f"Le {_jour_lisible(ligne.jour)} : {_decimal(ligne.presence_moyenne)} appareils "
+            f"par relevé dans son rayon, contre {_decimal(ligne.presence_normale)} d'habitude."
+        )
+        if ligne.jours > 1:
+            detail += f" Écart retenu {ligne.jours} jours sur sept."
+        lignes.append(
+            f'<li class="ecart"><div><div class="ecart-nom">{html.escape(str(ligne.airport_label))}</div>'
+            f'<div class="ecart-lieu">{html.escape(lieu)}</div></div>'
+            f'<div class="ecart-val {"haut" if hausse else "bas"}">{valeur}<small>{mot}</small></div>'
+            f'<div class="ecart-detail">{detail}</div></li>'
+        )
+    liste = (
+        f'<ul class="ecart-list">{"".join(lignes)}</ul>'
+        if lignes
+        else '<p class="brief-lede">Rien à signaler : le trafic suit son rythme habituel.</p>'
+    )
+
+    st.markdown(
+        '<section class="ecarts" aria-labelledby="ecarts-titre">'
+        "<div>"
+        '<p class="byline">Détection statistique, sans modèle de langage</p>'
+        '<div class="brief-title" id="ecarts-titre">Ce qui sort de l\'ordinaire</div>'
+        f'<p class="brief-lede">{lede}</p>'
+        '<p class="brief-note">Normale : médiane des 28 jours précédents ; écart retenu '
+        "au-delà de 3,5 écarts robustes et de 30\u00a0%. Un écart peut venir du trafic "
+        "réel ou de la couverture des récepteurs OpenSky : une présence nulle signale "
+        "le plus souvent un récepteur en panne, pas un aéroport fermé.</p>"
+        f"</div><div>{liste}</div></section>",
+        unsafe_allow_html=True,
+    )
+
+    if not n:
+        return
+    choix = ecarts.head(ECARTS_MAX)
+    libelles = dict(zip(choix["airport_id"], choix["airport_label"], strict=True))
+    aeroport = st.selectbox(
+        "Voir les 60 derniers jours d'un aéroport",
+        list(libelles),
+        format_func=libelles.get,
+        key="ecarts_aeroport",
+    )
+    serie = load(
+        """
+        select jour, presence_moyenne, presence_normale, est_inhabituel
+        from marts.fct_airport_daily_deviation
+        where airport_id = ?
+        order by jour desc
+        limit 60
+        """,
+        (aeroport,),
+    ).sort_values("jour")
+    fig = go.Figure()
+    fig.add_scatter(
+        x=serie["jour"],
+        y=serie["presence_normale"],
+        name="normale (médiane 28 j)",
+        line={"color": TOKENS["dim"], "width": 1.5, "dash": "dot"},
+        hovertemplate="%{y:.1f}<extra>normale</extra>",
+    )
+    fig.add_scatter(
+        x=serie["jour"],
+        y=serie["presence_moyenne"],
+        name="observé",
+        line={"color": TOKENS["text"], "width": 1.6},
+        hovertemplate="%{y:.1f}<extra>observé</extra>",
+    )
+    inhabituels = serie[serie["est_inhabituel"]]
+    fig.add_scatter(
+        x=inhabituels["jour"],
+        y=inhabituels["presence_moyenne"],
+        mode="markers",
+        name="écart retenu",
+        marker={"color": TOKENS["accent"], "size": 9},
+        hovertemplate="%{y:.1f}<extra>écart retenu</extra>",
+    )
+    style_fig(fig, height=300)
+    fig.update_layout(
+        legend={"orientation": "h", "y": 1.12, "x": 0},
+        yaxis_title="appareils par relevé",
+        hovermode="x unified",
+    )
+    st.plotly_chart(fig, width="stretch", config=chart_config())
+
+
+def render_briefing_card(snapshot_key: str) -> None:
+    copilote.render_briefing(SETTINGS.resolved_duckdb_path, snapshot_key)
+
+
+def page_radar() -> None:
+    render_hero()
+    auto_refresh, interval_seconds = console_controls()
+    # Le panneau de filtres interroge l'entrepôt pour proposer les valeurs
+    # existantes : il ne peut donc être construit qu'une fois celui-ci prêt.
+    # Il vit hors du fragment pour qu'un changement de filtre rejoue la page
+    # entière et non le seul bloc de rendu.
+    render_filter_panel()
+    st.fragment(run_every=interval_seconds if auto_refresh else None)(render)()
+
+
+def page_copilot() -> None:
+    copilote.page_copilot(SETTINGS.resolved_duckdb_path, SETTINGS.dbt_project_dir, THEME)
+
+
+def page_architecture() -> None:
+    copilote.page_architecture(THEME)
+
+
+st.navigation(
+    [
+        st.Page(page_radar, title="Radar", icon=":material/radar:", default=True),
+        st.Page(
+            page_copilot, title="Copilote IA", icon=":material/auto_awesome:", url_path="copilote"
+        ),
+        st.Page(
+            page_architecture,
+            title="Architecture",
+            icon=":material/account_tree:",
+            url_path="architecture",
+        ),
+    ],
+    position="top",
+).run()

@@ -18,5 +18,59 @@ port = 8501
 gatherUsageStats = false
 
 [theme]
-base = "dark"
-primaryColor = "#2563eb"
+# Direction artistique : la carte aeronautique. Papier clair, encre bleu
+# nuit, magenta des cartes VFR pour la donnee, bleu OACI pour ce qu'un
+# modele a redige. Les memes valeurs vivent dans TOKENS_CARTE et TOKENS_NUIT
+# (dashboard/app.py), que Plotly et deck.gl lisent cote serveur.
+#
+# Deux jeux de couleurs : le lecteur choisit dans Parametres > Theme, ou
+# laisse son systeme decider. Ce qui suit vaut pour les deux.
+baseRadius = "small"
+buttonRadius = "small"
+showWidgetBorder = true
+showSidebarBorder = true
+font = "Archivo:https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900;1,62..125,100..900&display=swap, sans-serif"
+headingFont = "Archivo, sans-serif"
+codeFont = "JetBrains Mono:https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap, monospace"
+baseFontSize = 16
+# Pas de variante par theme pour cette cle (Streamlit 1.61) : les graphes
+# du tableau de bord sont en Plotly et lisent PALETTE, accordee au theme.
+chartCategoricalColors = ["#A1185A", "#1C5A9C", "#B0761A", "#2E7A4E", "#66727C", "#D47FA6", "#7FA3CC"]
+
+[theme.light]
+# La carte de jour.
+primaryColor = "#A1185A"
+backgroundColor = "#F2F4F1"
+secondaryBackgroundColor = "#E8ECE8"
+textColor = "#16212C"
+borderColor = "#D3D9D8"
+dataframeBorderColor = "#D3D9D8"
+dataframeHeaderBackgroundColor = "#E8ECE8"
+linkColor = "#1C5A9C"
+codeBackgroundColor = "#E8ECE8"
+redColor = "#B3261E"
+orangeColor = "#B0761A"
+yellowColor = "#B0761A"
+greenColor = "#2E7A4E"
+blueColor = "#1C5A9C"
+violetColor = "#1C5A9C"
+grayColor = "#66727C"
+
+[theme.dark]
+# La carte de nuit : les memes encres sous l'eclairage d'un poste de pilotage.
+primaryColor = "#E46AA2"
+backgroundColor = "#0E1720"
+secondaryBackgroundColor = "#15212B"
+textColor = "#E3E7E1"
+borderColor = "#283642"
+dataframeBorderColor = "#283642"
+dataframeHeaderBackgroundColor = "#15212B"
+linkColor = "#7DAAE3"
+codeBackgroundColor = "#1A2833"
+redColor = "#F2837A"
+orangeColor = "#DDAA4E"
+yellowColor = "#DDAA4E"
+greenColor = "#6CC08F"
+blueColor = "#7DAAE3"
+violetColor = "#7DAAE3"
+grayColor = "#8C98A2"

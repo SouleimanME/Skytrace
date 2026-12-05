@@ -1,9 +1,12 @@
 # SkyTrace
 
-**Pipeline de données end-to-end sur le trafic aérien mondial.**
+**Pipeline de données end-to-end sur le trafic aérien mondial, et un
+copilote IA qui l'interroge en français.**
 Collecte les positions ADS-B de tous les avions en vol une fois par heure,
 les transforme en modèle dimensionnel testé, et les expose dans un tableau
-de bord.
+de bord. Au-dessus, un agent Claude écrit et exécute le SQL dans un bac à
+sable en lecture seule : chaque chiffre de ses réponses provient d'une
+requête qu'on peut relire.
 
 > Ingestion Python -> lac Parquet partitionné -> DuckDB -> dbt (staging /
 > intermediate / marts) -> Dagster -> Streamlit. Tourne en local sans compte
@@ -14,6 +17,8 @@ de bord.
 [![Collecte](https://github.com/SouleimanME/Skytrace/actions/workflows/collect.yml/badge.svg)](https://github.com/SouleimanME/Skytrace/actions/workflows/collect.yml)
 
 **Démo en ligne** : [skytrace-data.streamlit.app](https://skytrace-data.streamlit.app)
+(onglets *Radar*, *Copilote IA*, *Architecture* ; thème clair ou sombre selon
+le système, ou via *Paramètres > Thème*)
 
 ## Pourquoi ce projet
 
@@ -88,6 +93,38 @@ flowchart LR
   source, donc toute anomalie est localisable.
 - **Gold** : modèle en étoile, vocabulaire métier. C'est la seule couche que
   le tableau de bord a le droit de lire.
+
+## Couche IA : un copilote qui interroge l'entrepôt
+
+Les marts dbt sont une couche sémantique : nommés, documentés, testés. C'est
+exactement ce qu'il faut à un agent pour répondre juste. La couche IA
+(`src/skytrace/agent/`) s'appuie dessus sans rien en retirer.
+
+| Brique | Rôle |
+|---|---|
+| **Copilote** (`loop.py`, onglet *Copilote IA*) | Boucle d'outils sur l'API Messages de Claude : le modèle lit le catalogue, écrit le SQL, l'exécute, corrige ses erreurs et trace les graphes. Réflexion et étapes visibles en direct. |
+| **Bac à sable SQL** (`sql.py`) | Connexion DuckDB en lecture seule, fichiers et réseau coupés, une seule instruction `SELECT` validée par le parseur de DuckDB, délai, mémoire et lignes plafonnés. |
+| **Outils** (`tools.py`) | `run_sql`, `render_chart`, `describe_table`, `pipeline_status`, à schémas stricts. |
+| **Catalogue** (`catalog.py`) | Généré depuis l'entrepôt et `_marts.yml` : le modèle voit les descriptions écrites pour les humains. |
+| **Briefing** (`briefing.py`) | Six agrégats calculés en SQL, rédigés en sortie structurée (schéma JSON) pour la carte d'accueil du radar. |
+| **Évaluations** (`evals.py`, `evals/cas.yaml`) | Questions dont la réponse attendue se recalcule sur l'entrepôt du jour, plus un cas d'injection destructrice. |
+| **Serveur MCP** (`mcp_server.py`) | Les mêmes outils, dans le même bac à sable, pour Claude Code ou Claude Desktop. |
+
+```bash
+pip install -e ".[transform,dashboard,agent]"
+ant auth login                      # ou : export ANTHROPIC_API_KEY=...
+
+skytrace ask "Quelles compagnies ont le plus d'avions en vol ?" -v
+skytrace agent-eval                 # taux de réussite, coût, durée par cas
+skytrace agent-eval --dry-run       # affiche les réponses attendues, sans appel
+claude mcp add skytrace -- skytrace mcp
+```
+
+Garde-fous de la démo publique : quota par session et par jour, coût affiché
+pour chaque question, contenu des tables traité comme donnée et jamais comme
+instruction. Sans clé d'API, l'onglet passe en mode hors ligne et le reste
+du tableau de bord fonctionne à l'identique. Le choix d'une boucle hébergée
+plutôt qu'un agent géré est justifié dans l'[ADR 0005](docs/adr/0005-copilote-ia.md).
 
 ## Démarrage rapide
 
@@ -186,6 +223,7 @@ différents et deux dimensions conformes.
 | `fct_aircraft_positions` | 1 aéronef × 1 instant | Fait - **incrémental** |
 | `fct_traffic_hourly` | 1 heure × 1 pays | Fait agrégé |
 | `fct_airport_activity` | 1 aéroport × 1 heure | Fait agrégé |
+| `fct_airport_daily_deviation` | 1 aéroport × 1 jour | Écart à la normale |
 | `dim_aircraft` | 1 appareil (adresse OACI 24 bits) | Dimension |
 | `dim_airport` | 1 aérodrome | Dimension conforme |
 
@@ -348,6 +386,34 @@ connaît pas les décrets.
 Le tableau de bord expose les deux (sélecteur d'aéroport + camembert
 constructeurs).
 
+## Ce qui sort de l'ordinaire
+
+Un classement dit où il y a du trafic ; il ne dit pas où le trafic n'est pas
+celui d'habitude. Atlanta reste premier même un jour de tempête.
+`fct_airport_daily_deviation` compare chaque aéroport à **sa propre
+normale** : la présence moyenne d'appareils dans son rayon, par relevé, face
+à la médiane de ses 28 jours précédents.
+
+- **Médiane et écart absolu médian, pas moyenne et écart-type.** Un jour
+  exceptionnel dans la fenêtre déplacerait une moyenne et masquerait le
+  suivant ; la médiane l'ignore. Le score est un z-score robuste.
+- **Une moyenne par relevé, pas un compte d'appareils.** La cadence de
+  collecte a varié (réessais, trous du planificateur) ; une moyenne par relevé
+  n'en dépend pas.
+- **Les jours vides comptent.** Une grille aéroports × jours conserve le jour
+  où aucun appareil n'a été vu, au lieu de le perdre faute de ligne : c'est
+  le cas le plus parlant.
+- **Quatre seuils à la fois** pour qu'un écart soit retenu : normale établie
+  (14 jours), aéroport actif, score au-delà de 3,5 **et** écart d'au moins
+  30 %. Sans le dernier, un grand aéroport très régulier serait signalé pour
+  5 % de variation.
+
+La page *Radar* liste les écarts de la semaine et trace la série d'un
+aéroport face à sa normale. Le copilote connaît la table, et un cas
+d'évaluation la couvre. Limite affichée en clair : un écart peut venir du
+trafic réel comme de la couverture des récepteurs, et une présence nulle
+signale le plus souvent un récepteur en panne.
+
 ## Le tableau de bord mesure aussi le pipeline
 
 Un onglet **Coulisses** rassemble ce qu'un tableau de bord montre rarement :
@@ -391,6 +457,16 @@ ignoré sans que rien ne devienne rouge. La CI rejoue désormais cette
 séquence : elle construit avec les modèles du commit précédent, puis avec
 ceux d'aujourd'hui, et refuse le moindre modèle ignoré. Rejoué sur le commit
 fautif, le garde-fou détecte bien les 40 modèles ignorés.
+
+**L'entrepôt conservé d'une heure à l'autre.** Jusqu'en décembre 2026,
+chaque collecte reconstruisait toute la table de faits depuis le lac, sur un
+runner neuf. À 109 jours et 1,6 Go de lac, la construction ne tenait plus en
+mémoire : trois tentatives de 13 minutes à chaque heure, toutes en échec, et
+chaque reprise collectait un relevé de plus pour la même heure. Désormais
+l'entrepôt est mis en cache entre deux exécutions (la clé suit l'empreinte
+des modèles dbt), un entrepôt neuf est construit par tranches à mémoire
+bornée, et une reprise ne recollecte pas un relevé déjà écrit
+(`skytrace pipeline --sauter-si-recent 15`).
 
 ## Qualité des données
 
@@ -447,6 +523,7 @@ Records) dans [`docs/adr/`](docs/adr/) :
 | [0002](docs/adr/0002-entrepot.md) | DuckDB plutôt qu'un entrepôt cloud |
 | [0003](docs/adr/0003-modele-dimensionnel.md) | Modèle en étoile, grain et additivité |
 | [0004](docs/adr/0004-jointure-spatiale.md) | Blocking par grille plutôt qu'extension spatiale |
+| [0005](docs/adr/0005-copilote-ia.md) | Copilote Claude : boucle d'outils hébergée, bac à sable SQL, évaluations |
 
 Voir aussi [`docs/architecture.md`](docs/architecture.md) pour le détail des
 flux, du partitionnement et de la stratégie incrémentale.
@@ -463,7 +540,9 @@ Il se déploie donc gratuitement, **sans serveur à administrer** :
   (mode anonyme OpenSky).
 - **Streamlit Community Cloud** héberge le tableau de bord. Au démarrage, il
   reconstruit les marts à partir du lac Parquet versionné, puis se redéploie
-  à chaque nouvelle collecte.
+  à chaque nouvelle collecte. Le copilote s'active en ajoutant
+  `ANTHROPIC_API_KEY` dans les *Secrets* de l'application (quotas réglables
+  par `SKYTRACE_AGENT_SESSION_LIMIT` et `SKYTRACE_AGENT_DAILY_LIMIT`).
 
 Dagster n'est pas déployé : il reste l'ordonnanceur de développement local.
 GitHub Actions est son équivalent cloud gratuit. Distinguer l'outil de
@@ -485,6 +564,7 @@ src/skytrace/         Bibliothèque : config, client API, ingestion, entrepôt
     opensky/            OAuth2, client résilient, schéma Arrow
     ingestion/          Écriture Parquet partitionné (couche bronze)
     warehouse/          Accès DuckDB
+    agent/              Copilote Claude, bac à sable SQL, MCP, évaluations
 dbt/skytrace/         Transformations SQL, tests, macros
     models/staging/       Nettoyage et typage
     models/intermediate/  Dédoublonnage, jointure spatiale
@@ -492,6 +572,8 @@ dbt/skytrace/         Transformations SQL, tests, macros
     tests/                Tests singuliers + test générique maison
 orchestration/        Assets, contrôles, jobs et plannings Dagster
 dashboard/            Application Streamlit (auto-reconstruction cloud)
+    copilote.py         Onglets Copilote IA et Architecture, briefing
+evals/                Jeu d'évaluation du copilote et derniers résultats
 scripts/              Génération de données synthétiques (démo, CI)
 tests/                Tests unitaires Python (réseau simulé)
 docs/                 Architecture, ADR et guide de déploiement
@@ -529,6 +611,15 @@ Elles sont assumées et documentées plutôt que masquées :
 - **En mode anonyme, pas d'historique.** Seul l'instant présent est
   accessible : la profondeur d'historique se construit en laissant tourner
   l'ordonnanceur.
+- **L'entrepôt se reconstruit en entier à chaque déploiement du tableau de
+  bord**, faute de stockage persistant sur l'hébergement gratuit. La table de
+  faits est donc bâtie par tranches de volume borné
+  ([`src/skytrace/warehouse/tranches.py`](src/skytrace/warehouse/tranches.py)),
+  ce qui plafonne la mémoire : mesuré sur 11,7 millions de lignes, 2,1 Go de
+  pic contre 6,7 Go d'un seul bloc, pour un résultat identique ligne à ligne.
+  Le temps, lui, croît avec l'historique (environ 5 minutes à 31 jours de lac).
+  Le workflow de collecte n'utilise pas ce découpage : son runner dispose de
+  16 Go, ce que l'historique atteindrait vers 125 jours de collecte horaire.
 
 ## Sources et licences
 

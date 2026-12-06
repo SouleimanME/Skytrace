@@ -62,7 +62,7 @@ for _key in (
     except Exception:  # noqa: BLE001 - pas de fichier secrets en local : sans effet
         break
 
-from skytrace import habitudes, live, routes  # noqa: E402
+from skytrace import habitudes, live, routes, vols  # noqa: E402
 from skytrace.config import get_settings  # noqa: E402
 from skytrace.logging_conf import get_logger  # noqa: E402
 from skytrace.photos import fetch_photo, looks_military  # noqa: E402
@@ -619,6 +619,26 @@ hr{ border:none; height:1px; background:var(--line); margin:var(--s-6) 0; }
 .habitude-liste .plus{ color:var(--accent); }
 .habitude-liste .moins{ color:var(--ai); }
 .deroute{ margin:var(--s-2) 0 0; }
+
+/* Vols : un code plein est vu au sol, un code estompe est deduit. */
+.rotations{ list-style:none; padding:0; margin:var(--s-2) 0 var(--s-1); }
+.rotations li{ display:flex; gap:var(--s-3); align-items:baseline; padding:var(--s-1) 0;
+  border-bottom:1px solid var(--line); font-size:var(--t-sm); }
+.rotations .etape{ min-width:9ch; white-space:nowrap; font-stretch:112%; }
+.rotations .etape b{ color:var(--ink); }
+.rotations .quand{ color:var(--muted); flex:1; }
+.rotations .duree{ white-space:nowrap; }
+.rotations .deduit, .liaisons .deduit{ color:var(--muted); font-weight:500; }
+.rotations .inconnu{ color:var(--muted); }
+.rotations .en-cours{ color:var(--accent); font-weight:600; }
+table.liaisons{ width:100%; border-collapse:collapse; font-size:var(--t-sm); border:0; }
+table.liaisons td{ padding:var(--s-1) var(--s-2) var(--s-1) 0; border:0;
+  border-bottom:1px solid var(--line); vertical-align:middle; background:none; }
+.liaisons .etape{ white-space:nowrap; font-stretch:112%; color:var(--ink); font-weight:600; }
+.liaisons .villes{ color:var(--muted); }
+.liaisons .nombre{ text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.liaisons .barre{ width:28%; }
+.liaisons .barre span{ display:block; height:6px; background:var(--accent); border-radius:1px; }
 
 .copilote-quota{ color:var(--muted); font-size:var(--t-sm); margin:0 0 var(--s-5); }
 
@@ -1802,6 +1822,51 @@ def render_history(icao24: str) -> None:
     )
 
 
+#: Vols listes dans la fiche d'un appareil.
+ROTATIONS_MAX = 6
+
+
+@st.cache_data(ttl=90, show_spinner=False)
+def vols_de(icao24: str) -> pd.DataFrame:
+    """Derniers vols reconstitues d'un appareil (`fct_flights`)."""
+    return load(
+        """
+        select first_seen, callsign, departure_iata, departure_icao, depart_methode,
+               arrival_iata, arrival_icao, arrivee_methode,
+               duree_estimee_min, duree_observee_min, en_cours
+        from marts.fct_flights
+        where aircraft_icao24 = ?
+          -- Un seul releve "en vol" entre deux releves au sol sur le meme
+          -- terrain : le drapeau sol a clignote pendant le roulage.
+          and not (statut = 'local' and observations = 1)
+        order by first_seen desc
+        limit ?
+        """,
+        (icao24, ROTATIONS_MAX),
+    )
+
+
+def render_rotations(icao24: str) -> None:
+    """Les dernieres rotations de l'appareil : d'ou il venait, ou il est alle."""
+    if len(icao24) != 6 or any(c not in "0123456789abcdef" for c in icao24.lower()):
+        return
+    try:
+        liste = vols_de(icao24.lower())
+    except duckdb.CatalogException:
+        # Entrepot anterieur aux vols reconstitues : la fiche s'en passe.
+        return
+    if liste.empty:
+        return
+
+    st.markdown("**Derniers vols**")
+    st.markdown(vols.rotations_html(liste, moment_lisible), unsafe_allow_html=True)
+    st.caption(
+        "Vols reconstitués à partir des relevés. Un code plein a été vu au sol ; un code "
+        "estompé est déduit d'une montée, d'une approche ou d'une escale ; « ? » n'a pas "
+        "été observé. L'heure est celle du premier relevé en vol."
+    )
+
+
 def _picked_aircraft(selection) -> dict | None:
     """Extrait l'appareil cliqué d'un événement de sélection deck.gl."""
     try:
@@ -2142,6 +2207,7 @@ def render_aircraft_card(aircraft: dict | None, trajet=None, coherent: bool = Fa
             )
 
     if icao24:
+        render_rotations(icao24)
         render_history(icao24)
     if st.button("Fermer la fiche", type="tertiary", key="fiche_fermer"):
         st.session_state["avion_choisi"] = None
@@ -3098,6 +3164,87 @@ def render_rankings() -> None:
             "Les colonnes *en approche* et *en montée* sont inférées du taux "
             "de montée : ADS-B ne publié pas de plan de vol."
         )
+
+
+#: Liaisons listees, et fenetre : celle que garde l'entrepot de service.
+LIAISONS_MAX = 12
+LIAISONS_JOURS = 7
+
+
+def render_liaisons() -> None:
+    """Les liaisons les plus frequentees, d'apres les vols reconstitues."""
+    st.subheader("Liaisons les plus fréquentées")
+    try:
+        bilan = load(
+            """
+            select count(*) as vols,
+                   count(*) filter (where statut = 'complet') as complets
+            from marts.fct_flights
+            where first_seen >= (select max(last_seen) from marts.fct_flights) - to_days(?)
+            """,
+            (LIAISONS_JOURS,),
+        )
+    except duckdb.CatalogException:
+        st.caption("Les vols reconstitués arrivent avec la prochaine mise à jour de l'entrepôt.")
+        return
+
+    liaisons = load(
+        """
+        select
+            vol.departure_iata                         as depart,
+            vol.arrival_iata                           as arrivee,
+            any_value(depart.municipality)             as ville_depart,
+            any_value(arrivee.municipality)            as ville_arrivee,
+            count(*)                                   as vols,
+            count(distinct vol.aircraft_icao24)        as appareils,
+            median(vol.duree_estimee_min)              as duree_min,
+            any_value(vol.distance_km)                 as distance_km
+        from marts.fct_flights as vol
+        left join marts.dim_airport as depart on depart.airport_id = vol.departure_airport_id
+        left join marts.dim_airport as arrivee on arrivee.airport_id = vol.arrival_airport_id
+        where vol.statut = 'complet'
+          and vol.departure_iata is not null
+          and vol.arrival_iata is not null
+          and vol.first_seen >= (select max(last_seen) from marts.fct_flights) - to_days(?)
+        group by vol.departure_iata, vol.arrival_iata
+        order by vols desc
+        limit ?
+        """,
+        (LIAISONS_JOURS, LIAISONS_MAX),
+    )
+    if liaisons.empty:
+        st.caption("Aucune liaison complète sur la période.")
+        return
+
+    plus_haut = int(liaisons["vols"].max())
+    lignes = []
+    for _, liaison in liaisons.iterrows():
+        villes = " – ".join(
+            html.escape(str(v))
+            for v in (liaison["ville_depart"], liaison["ville_arrivee"])
+            if not pd.isna(v)
+        )
+        duree = vols.duree(liaison["duree_min"]) or "-"
+        largeur = 100 * int(liaison["vols"]) / plus_haut
+        lignes.append(
+            f"<tr><td class='etape'>{html.escape(liaison['depart'])} → {html.escape(liaison['arrivee'])}</td>"
+            f"<td class='villes'>{villes}</td>"
+            f"<td class='barre'><span style='width:{largeur:.0f}%'></span></td>"
+            f"<td class='nombre'>{_nombre(liaison['vols'])} vols</td>"
+            f"<td class='nombre'>{html.escape(duree)}</td></tr>"
+        )
+    st.markdown(f"<table class='liaisons'>{''.join(lignes)}</table>", unsafe_allow_html=True)
+
+    total, complets = int(bilan["vols"].iloc[0]), int(bilan["complets"].iloc[0])
+    st.caption(
+        f"{_nombre(total)} vols reconstitués sur les {LIAISONS_JOURS} derniers jours, dont "
+        f"{_nombre(complets)} ({round(100 * complets / total) if total else 0} %) avec départ "
+        "et arrivée identifiés. Un relevé toutes les demi-heures environ ne surprend pas "
+        "chaque avion près d'un aéroport : ce classement compte les vols *observés* de bout "
+        "en bout, et favorise les régions bien couvertes (Australie, Amérique du Nord, "
+        "Europe). La durée est la médiane, du milieu de la fourchette de décollage au "
+        "milieu de celle d'atterrissage."
+    )
 
 
 def render_fleet() -> None:
@@ -4221,6 +4368,7 @@ def _render_body() -> None:
             ("Tendance horaire", render_hourly_trend),
             ("Cycle diurne", render_diurnal_cycle),
             ("Classements", render_rankings),
+            ("Liaisons", render_liaisons),
         ):
             section(titre, rendu)
             st.divider()

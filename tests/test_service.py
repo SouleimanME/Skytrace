@@ -30,6 +30,11 @@ def entrepot(settings):
             "'abc' || i as aircraft_icao24 from range(30) t(i)"
         )
         connexion.execute(
+            "create table marts.fct_flights as "
+            "select timestamptz '2026-11-30 08:00:00+00' - to_days(i) as last_seen, "
+            "'v' || i as flight_id from range(20) t(i)"
+        )
+        connexion.execute(
             "create table marts.fct_traffic_hourly as select range as n from range(1000)"
         )
         connexion.execute("create table staging.interne as select 1 as x")
@@ -46,6 +51,7 @@ def test_la_table_detaillee_est_reduite_et_les_agregats_gardent_tout(entrepot, t
             "select count(*) from marts.fct_aircraft_positions"
         ).fetchone()
         agregats = connexion.execute("select count(*) from marts.fct_traffic_hourly").fetchone()
+        vols = connexion.execute("select count(*) from marts.fct_flights").fetchone()
         schemas = {
             ligne[0]
             for ligne in connexion.execute(
@@ -54,6 +60,7 @@ def test_la_table_detaillee_est_reduite_et_les_agregats_gardent_tout(entrepot, t
         }
     assert positions[0] == 7 == resume["positions_detaillees"]
     assert agregats[0] == 1000
+    assert vols[0] == 7, "les vols sont reduits a leurs 7 derniers jours, eux aussi"
     assert schemas == {"marts"}, "les schemas internes de dbt n'ont rien a faire en ligne"
 
 

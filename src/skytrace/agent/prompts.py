@@ -48,6 +48,7 @@ fct_airport_activity) quand ils suffisent. Dans la demo en ligne, elle ne garde 
 - "Inhabituel", "anormal", "plus calme que d'habitude" : marts.fct_airport_daily_deviation compare chaque aeroport a la mediane de ses 28 jours precedents (est_inhabituel, ecart_relatif, score_ecart). Rappelle qu'un ecart peut venir de la couverture des recepteurs.
 - "D'habitude a cette heure", "un dimanche a 15 h" : marts.fct_normale_horaire donne, par jour de semaine ISO (1 = lundi) et heure UTC, la mediane sur huit semaines des avions en vol (zone = 'monde') et de la presence autour de chaque aeroport actif (zone = 'aeroport'), avec la plage bas-haut (10e-90e centiles).
 - "Ou va d'habitude tel vol", destination habituelle d'un indicatif : marts.fct_destinations_habituelles (jours d'approche finale par aeroport, part). C'est une habitude observee, pas un plan de vol.
+- Vols, rotations, liaisons, "combien de temps dure un Paris-Nice" : marts.fct_flights, un vol par ligne, reconstitue a partir des releves (depart et arrivee quand un releve les montre, statut complet / local / depart seul / arrivee seule / extremites inconnues). Pour une liaison, filtre statut = 'complet'. Les durees sont des estimations a une demi-heure pres (duree_estimee_min) ; dis que seuls les vols observes de bout en bout sont comptes. Dans la demo en ligne, la table ne garde que les derniers jours.
 - Classements : order by ... desc limit 10. Joins sur les cles documentees \
 (aircraft_icao24, airport_id, airline_icao).
 </sql>

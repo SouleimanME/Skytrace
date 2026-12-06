@@ -59,6 +59,7 @@ flowchart LR
 
     subgraph gold["Gold - marts dbt"]
         F["fct_aircraft_positions<br/><i>incrémental</i>"]
+        V["fct_flights<br/><i>vols reconstitués</i>"]
         G["fct_traffic_hourly<br/>fct_airport_activity"]
         H["dim_aircraft<br/>dim_airport<br/>dim_airline"]
         K["fct_airport_hourly_air_quality<br/><i>trafic x pollution</i>"]
@@ -80,6 +81,7 @@ flowchart LR
     H --> I
     K --> I
     L --> I
+    F --> V --> I
 
     J["Dagster<br/>ordonnancement + lignée + contrôles"] -.pilote.-> C
     J -.pilote.-> D
@@ -250,6 +252,7 @@ différents et deux dimensions conformes.
 | `fct_traffic_hourly` | 1 heure × 1 pays | Fait agrégé |
 | `fct_airport_activity` | 1 aéroport × 1 heure | Fait agrégé |
 | `fct_airport_daily_deviation` | 1 aéroport × 1 jour | Écart à la normale |
+| `fct_flights` | 1 vol d'un appareil | Fait reconstitué - **incrémental** |
 | `dim_aircraft` | 1 appareil (adresse OACI 24 bits) | Dimension |
 | `dim_airport` | 1 aérodrome | Dimension conforme |
 
@@ -411,6 +414,47 @@ connaît pas les décrets.
 
 Le tableau de bord expose les deux (sélecteur d'aéroport + camembert
 constructeurs).
+
+## Des relevés aux vols
+
+Le flux ADS-B ne contient pas de vols, seulement des photos d'appareils prises
+toutes les demi-heures environ. `fct_flights` les recoud : 10,8 millions de vols
+sur 110 jours d'historique, dont la série de chaque avion (« YVR → MTY → YYZ →
+AUS ») s'affiche dans sa fiche, et les liaisons les plus fréquentées dans
+l'onglet *Trafic*.
+
+- **Découpage.** Un relevé en vol ouvre un nouveau vol s'il suit un relevé au
+  sol, un changement d'indicatif, un trou de plus de 4 h, ou une approche
+  finale d'un autre aéroport (escale tombée entre deux relevés : un
+  aller-retour DFW, Monroe, DFW sous le même indicatif devenait un vol en
+  boucle). Exception au trou : vu en croisière des deux côtés sous le même
+  indicatif, c'est une traversée océanique hors couverture, pas deux vols.
+- **Extrémités.** Un départ vu au sol est un fait ; un départ déduit d'une
+  montée ou d'une escale est une inférence. La table garde la méthode, et la
+  fiche les distingue à l'écran. Au sol, un aéroport à service régulier passe
+  avant un aérodrome privé plus proche ; en vol bas, seuls ces aéroports
+  comptent, dans un rayon de 25 km (à 1 200 m sur le plan de descente, un
+  avion est encore à une vingtaine de kilomètres de la piste).
+- **Durées en fourchettes.** Le décollage a eu lieu entre le dernier relevé
+  au sol et le premier en vol : la durée estimée va du milieu d'une fourchette
+  au milieu de l'autre. Sydney-Melbourne ressort à 1 h 13 - 1 h 22 selon le
+  sens.
+- **Incrémental, et vérifié.** Seuls les vols touchant le dernier jour sont
+  recalculés (2 s contre 35 s pour tout reconstruire). Un test reconstruit
+  deux jours par la voie incrémentale et les compare ligne à ligne à la
+  reconstruction complète : identiques.
+
+**Ce que ça vaut.** Confronté sur 185 vols récents aux itinéraires publiés
+(adsbdb), le départ et l'arrivée concordent exactement pour 39 % d'entre eux.
+Le reste se partage entre deux cas. 35 % n'ont aucune extrémité commune avec
+l'itinéraire publié : l'indicatif sert à plusieurs étapes dans la journée
+(pratique courante aux États-Unis), et la référence elle-même ne dit pas
+laquelle était volée. Parmi les vols comparables, les deux extrémités
+concordent dans 61 % des cas, et chacune prise seule environ trois fois sur
+quatre. Seuls 7 % des vols ont un départ **et** une arrivée identifiés : un
+relevé par demi-heure ne surprend pas chaque avion près d'un aéroport. Les
+liaisons affichées comptent donc des vols *observés*, et favorisent les
+régions bien couvertes.
 
 ## Ce qui sort de l'ordinaire
 

@@ -8,11 +8,12 @@ lien voyait un sablier. Le travail lourd appartient au collecteur, qui
 dispose de 16 Go et de tout son temps. La demo, elle, ne doit que lire.
 
 CE QUE CONTIENT L'ENTREPOT DE SERVICE. Toutes les tables du schema `marts`,
-copiees telles quelles, a une exception : la table de faits detaillee
-`fct_aircraft_positions` ne garde que ses `jours` derniers jours. Elle fait
-plus de 90 % du volume (37 millions de lignes, 2 Go) alors que la demo n'en
-lit que les relevés recents ; toutes les tables agregees, elles, couvrent
-l'historique entier. Les schemas `staging` et `intermediate`, internes a dbt,
+copiees telles quelles, a deux exceptions : les tables detaillees
+`fct_aircraft_positions` (une ligne par appareil et par releve) et
+`fct_flights` (une ligne par vol) ne gardent que leurs `jours` derniers
+jours. A elles deux, elles font l'essentiel du volume (37 et 11 millions de
+lignes) alors que la demo n'en lit que la periode recente ; toutes les tables
+agregees, elles, couvrent l'historique entier. Les schemas `staging` et `intermediate`, internes a dbt,
 ne sont pas copies.
 
 COMMENT IL EST PUBLIE, POUR QUE LA DEMO NE LISE JAMAIS UN FICHIER A MOITIE
@@ -58,6 +59,11 @@ JOURS_PAR_DEFAUT = 7
 VERSIONS_GARDEES = 2
 
 TABLE_DETAILLEE = "fct_aircraft_positions"
+
+#: Tables reduites a leurs derniers jours, et la colonne qui les date. La date
+#: de reference est le maximum de CHAQUE table : les deux restent alignees sur
+#: le dernier releve, meme si l'entrepot n'a pas ete mis a jour depuis.
+TABLES_DATEES = {TABLE_DETAILLEE: "snapshot_at", "fct_flights": "last_seen"}
 _BLOC = 8 * 1024 * 1024
 _IDENTIFIANT = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _CLE = re.compile(rf"{PREFIXE}/skytrace-[0-9]{{8}}T[0-9]{{6}}Z\.duckdb")
@@ -108,10 +114,11 @@ def construire(source: Path, cible: Path, jours: int = JOURS_PAR_DEFAUT) -> dict
         connexion.execute("create schema marts")
         for table in tables:
             origine = f'source.marts."{table}"'
-            if table == TABLE_DETAILLEE:
+            if table in TABLES_DATEES:
+                colonne = _identifiant(TABLES_DATEES[table])
                 connexion.execute(
                     f'create table marts."{table}" as select * from {origine} '  # noqa: S608
-                    f"where snapshot_at > (select max(snapshot_at) from {origine}) "
+                    f'where "{colonne}" > (select max("{colonne}") from {origine}) '
                     f"- to_days(?)",
                     [jours],
                 )

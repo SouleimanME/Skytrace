@@ -502,3 +502,77 @@ models:
               arguments:
                 min_value: 0
                 max_value: 1
+
+  - name: fct_flights
+    description: >
+      Vols reconstitues a partir des releves : la suite des positions de
+      chaque appareil est decoupee en vols (passage au sol, changement
+      d'indicatif, trou de plus de quatre heures, escale non photographiee),
+      puis chaque vol recoit un aeroport de depart et d'arrivee quand un
+      releve le permet. Les heures de decollage et d'atterrissage sont des
+      fourchettes, la cadence des releves etant d'environ une demi-heure.
+    columns:
+      - name: flight_id
+        description: Empreinte de l'appareil et de son premier releve en vol.
+        data_tests:
+          - unique
+          - not_null
+      - name: aircraft_icao24
+        data_tests:
+          - not_null
+      - name: first_seen
+        description: Premier releve en vol.
+        data_tests:
+          - not_null
+      - name: last_seen
+        description: Dernier releve en vol.
+        data_tests:
+          - not_null
+      - name: departure_airport_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_airport')
+                field: airport_id
+      - name: depart_methode
+        description: >
+          sol (vu au sol juste avant), escale (le vol precedent s'y est pose),
+          montee (quittait l'aeroport en montee). Un depart vu au sol est un
+          fait, les deux autres sont des inferences.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["sol", "escale", "montee"]
+      - name: arrival_airport_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_airport')
+                field: airport_id
+      - name: arrivee_methode
+        description: sol (vu au sol juste apres) ou descente (en approche finale).
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["sol", "descente"]
+      - name: distance_km
+        description: Distance orthodromique entre les deux aeroports.
+      - name: decollage_apres
+        description: Borne basse du decollage (dernier releve au sol), NULL si inconnue.
+      - name: atterrissage_avant
+        description: Borne haute de l'atterrissage (premier releve au sol), NULL si inconnue.
+      - name: duree_observee_min
+        description: Ecart entre premier et dernier releve en vol, minorant de la duree reelle.
+      - name: duree_estimee_min
+        description: >
+          Duree du milieu de la fourchette de decollage au milieu de celle
+          d'atterrissage, quand les deux sont fermees. Erreur typique d'une
+          demi-cadence de releve.
+      - name: statut
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["complet", "local", "depart seul", "arrivee seule", "extremites inconnues"]
+      - name: en_cours
+        description: Vrai si l'appareil etait en vol au dernier releve.

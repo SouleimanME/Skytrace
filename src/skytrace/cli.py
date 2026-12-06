@@ -6,6 +6,7 @@ de la meme maniere depuis un terminal, depuis Dagster ou depuis la CI.
     skytrace ingest-states       # un snapshot du trafic -> couche bronze
     skytrace ingest-airports     # rafraichit le referentiel aeroports
     skytrace ingest-air-quality  # qualite de l'air autour des aeroports
+    skytrace ingest-weather      # meteo des journees inhabituelles
     skytrace ingest-fleet        # base aeronefs + compagnies (type, operateur)
     skytrace dbt build           # transforme + teste (dbt est appele ici)
     skytrace pipeline            # ingestion + transformation, en une fois
@@ -92,6 +93,17 @@ def cmd_ingest_air_quality(_: argparse.Namespace) -> int:
         f"| {result.start_date} -> {result.end_date} -> {result.path}"
     )
     return 0
+
+
+def cmd_ingest_weather(_: argparse.Namespace) -> int:
+    from skytrace.ingestion.weather import ingest_weather
+
+    resultat = ingest_weather()
+    print(
+        f"{resultat.aeroports_jours} aeroport(s)-jour(s) sur {resultat.journees} journee(s), "
+        f"{resultat.lignes} heures -> {resultat.uri or 'rien de nouveau'}"
+    )
+    return CODE_OK
 
 
 def cmd_ingest_fleet(_: argparse.Namespace) -> int:
@@ -724,6 +736,12 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
     # evite donc de le refaire a chaque cycle.
     _maybe_refresh_fleet(get_settings())
 
+    # Meteo des journees inhabituelles : lue AVANT le build, a partir des
+    # ecarts de l'entrepot tel que l'execution precedente l'a laisse. Le
+    # build qui suit les croise aussitot (fct_ecarts_meteo). Source
+    # secondaire : un echec ne fait que repousser au passage suivant.
+    _maybe_refresh_weather(get_settings())
+
     # Retention : borne le stockage (rester sous le palier gratuit R2).
     from skytrace.storage import prune_old_states
 
@@ -831,6 +849,20 @@ def _maybe_refresh_air_quality(settings, *, max_age_hours: float = 6.0) -> None:
         logger.warning("Rafraichissement qualite de l'air ignore : %s", exc)
 
 
+def _maybe_refresh_weather(settings) -> None:
+    from skytrace.ingestion.weather import ingest_weather
+
+    try:
+        resultat = ingest_weather(settings)
+    except Exception as exc:  # noqa: BLE001 - source secondaire, on n'interrompt pas
+        logger.warning("Meteo des ecarts ignoree : %s", exc)
+        return
+    if resultat.aeroports_jours:
+        logger.info(
+            "Meteo des ecarts : %d aeroport(s)-jour(s) documente(s)", resultat.aeroports_jours
+        )
+
+
 def _maybe_refresh_fleet(settings, *, max_age_days: float = 25.0) -> None:
     from skytrace.ingestion import ingest_aircraft_db, ingest_airlines
     from skytrace.storage import object_age_seconds
@@ -885,6 +917,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Rafraichit la qualite de l'air (Open-Meteo) autour des aeroports.",
     )
     air_quality.set_defaults(handler=cmd_ingest_air_quality)
+
+    weather = subparsers.add_parser(
+        "ingest-weather",
+        help="Recupere la meteo (Open-Meteo) des journees ou un aeroport s'est ecarte de sa normale.",
+    )
+    weather.set_defaults(handler=cmd_ingest_weather)
 
     fleet = subparsers.add_parser(
         "ingest-fleet",

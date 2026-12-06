@@ -65,6 +65,22 @@ sources:
           - name: measured_at
             description: Heure de la mesure (UTC).
 
+      - name: open_meteo_weather
+        description: >
+          Meteo horaire (code OMM, precipitations, neige, rafales) aux
+          coordonnees des aeroports, pour les seules journees ou leur
+          activite s'est ecartee de la normale (Open-Meteo, API d'archive).
+          Ecrit par `skytrace pipeline` avant le build ; absent tant
+          qu'aucun ecart n'a ete documente.
+        meta:
+          external_location: >-
+            read_parquet('{{ env_var("SKYTRACE_LAKE_URI") }}/open_meteo_weather/weather.parquet')
+        columns:
+          - name: airport_id
+            description: Identifiant OurAirports - cle de jointure avec dim_airport.
+          - name: heure
+            description: Heure de l'observation (UTC).
+
       - name: model_predictions
         description: >
           Sorties du classifieur d'appareils (skytrace model score). Une ligne

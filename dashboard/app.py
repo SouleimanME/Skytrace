@@ -63,7 +63,7 @@ for _key in (
     except Exception:  # noqa: BLE001 - pas de fichier secrets en local : sans effet
         break
 
-from skytrace import edition, habitudes, live, routes, vols  # noqa: E402
+from skytrace import edition, habitudes, live, meteo, routes, vols  # noqa: E402
 from skytrace.config import get_settings  # noqa: E402
 from skytrace.logging_conf import get_logger  # noqa: E402
 from skytrace.photos import fetch_photo, looks_military  # noqa: E402
@@ -550,6 +550,8 @@ code{ font-family:'JetBrains Mono',monospace; }
 /* ------------------------------------------------------------------ */
 /* Journal du ciel : une colonne de lecture, sources repliees dessous   */
 /* ------------------------------------------------------------------ */
+.ecart-meteo{ display:block; margin-top:var(--s-1); color:var(--text); }
+
 .journal{ max-width:68ch; margin:var(--s-4) 0 var(--s-6); }
 .journal-date{ color:var(--ai); font-size:var(--t-sm); font-weight:600; margin:0 0 var(--s-2); }
 .journal-titre{ font-stretch:var(--semi); font-weight:650; font-size:var(--t-xl);
@@ -4507,17 +4509,32 @@ def render_ecarts() -> None:
     fonction ne fait que choisir quoi montrer et le dire en francais.
     """
     try:
-        ecarts = load(
-            """
-            select airport_id, airport_label, airport_municipality, airport_iso_country,
-                   jour, presence_moyenne, presence_normale, ecart_relatif, score_ecart
-            from marts.fct_airport_daily_deviation
-            where est_inhabituel
-              and jour > (select max(jour) from marts.fct_airport_daily_deviation) - ?::integer
-            order by jour desc, abs(score_ecart) desc
-            """,
-            (ECARTS_JOURS,),
-        )
+        try:
+            # Les ecarts et la meteo du jour sur place (fct_ecarts_meteo).
+            ecarts = load(
+                """
+                select *
+                from marts.fct_ecarts_meteo
+                where jour > (select max(jour) from marts.fct_airport_daily_deviation)
+                            - ?::integer
+                order by jour desc, abs(score_ecart) desc
+                """,
+                (ECARTS_JOURS,),
+            )
+        except duckdb.CatalogException:
+            # Entrepot anterieur au croisement meteo : les ecarts seuls.
+            ecarts = load(
+                """
+                select airport_id, airport_label, airport_municipality, airport_iso_country,
+                       jour, presence_moyenne, presence_normale, ecart_relatif, score_ecart
+                from marts.fct_airport_daily_deviation
+                where est_inhabituel
+                  and jour > (select max(jour) from marts.fct_airport_daily_deviation)
+                            - ?::integer
+                order by jour desc, abs(score_ecart) desc
+                """,
+                (ECARTS_JOURS,),
+            )
         dernier = load("select max(jour) as j from marts.fct_airport_daily_deviation").iloc[0]["j"]
     except duckdb.CatalogException:
         # Entrepot construit avant l'ajout du modele : la section attend la
@@ -4566,6 +4583,8 @@ def render_ecarts() -> None:
         )
         if ligne.jours > 1:
             detail += f" Écart retenu {ligne.jours} jours sur sept."
+        if "phenomene" in ecarts.columns:
+            detail += f'<span class="ecart-meteo">{html.escape(meteo.explication(ligne._asdict()))}</span>'
         lignes.append(
             f'<li class="ecart"><div><div class="ecart-nom">{html.escape(str(ligne.airport_label))}</div>'
             f'<div class="ecart-lieu">{html.escape(lieu)}</div></div>'
@@ -4587,7 +4606,9 @@ def render_ecarts() -> None:
         '<p class="brief-note">Normale : médiane des 28 jours précédents ; écart retenu '
         "au-delà de 3,5 écarts robustes et de 30\u00a0%. Un écart peut venir du trafic "
         "réel ou de la couverture des récepteurs OpenSky : une présence nulle signale "
-        "le plus souvent un récepteur en panne, pas un aéroport fermé.</p>"
+        "le plus souvent un récepteur en panne, pas un aéroport fermé. Météo : "
+        "Open-Météo sur place, le phénomène le plus gênant du jour ; une coïncidence "
+        "dans le temps, pas une preuve de cause.</p>"
         f"</div><div>{liste}</div></section>",
         unsafe_allow_html=True,
     )

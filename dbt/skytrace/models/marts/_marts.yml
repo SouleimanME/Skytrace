@@ -209,6 +209,40 @@ models:
         data_tests:
           - not_null
 
+  - name: fct_ecarts_meteo
+    description: >
+      Les ecarts a la normale (fct_airport_daily_deviation, est_inhabituel)
+      et la meteo du jour sur place (Open-Meteo) : le phenomene le plus
+      genant pour l'exploitation, ses heures UTC, et si la meteo explique
+      probablement une baisse. Une co-occurrence, pas une preuve de cause.
+    columns:
+      - name: airport_id
+        data_tests:
+          - not_null
+      - name: meteo_connue
+        description: Faux tant qu'Open-Meteo n'a pas rendu la meteo de cette journee.
+        data_tests:
+          - not_null
+      - name: phenomene
+        description: >
+          orages, neige, pluie verglacante, vent, brouillard, fortes pluies,
+          ou nul si rien de genant (ou meteo inconnue).
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['orages', 'neige', 'pluie verglacante', 'vent', 'brouillard', 'fortes pluies']
+      - name: phenomene_debut_h
+        description: Premiere heure UTC du phenomene (heure de la rafale maximale pour le vent).
+        data_tests:
+          - accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 23
+      - name: meteo_explique_probablement
+        description: Vrai si l'activite a baisse ET qu'un phenomene genant a eu lieu sur place.
+        data_tests:
+          - not_null
+
   # ---------------------------------------------------------------------
   # Dimensions
   # ---------------------------------------------------------------------

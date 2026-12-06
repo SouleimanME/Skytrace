@@ -254,6 +254,7 @@ différents et deux dimensions conformes.
 | `fct_airport_activity` | 1 aéroport × 1 heure | Fait agrégé |
 | `fct_airport_daily_deviation` | 1 aéroport × 1 jour | Écart à la normale |
 | `fct_flights` | 1 vol d'un appareil | Fait reconstitué - **incrémental** |
+| `fct_ecarts_meteo` | 1 aéroport × 1 jour inhabituel | Écart et météo sur place |
 | `dim_aircraft` | 1 appareil (adresse OACI 24 bits) | Dimension |
 | `dim_airport` | 1 aérodrome | Dimension conforme |
 
@@ -529,6 +530,40 @@ aéroport face à sa normale. Le copilote connaît la table, et un cas
 d'évaluation la couvre. Limite affichée en clair : un écart peut venir du
 trafic réel comme de la couverture des récepteurs, et une présence nulle
 signale le plus souvent un récepteur en panne.
+
+### Et la météo, ce jour-là ?
+
+Dire « c'est inhabituel » ne suffit pas : on veut savoir pourquoi. Pour
+chaque écart retenu, et seulement pour eux (trois ou quatre par jour dans le
+monde), le pipeline demande à Open-Météo la météo horaire du jour aux
+coordonnées de l'aéroport ([`weather.py`](src/skytrace/ingestion/weather.py)).
+Une seule requête par journée couvre tous ses aéroports. `fct_ecarts_meteo`
+en tire alors le phénomène le plus gênant pour l'exploitation et ses heures
+UTC, dans cet ordre : orages, neige, pluie verglaçante, rafales d'au moins
+70 km/h, brouillard, fortes pluies.
+
+- **Une coïncidence, pas une cause.** Le modèle ne conclut à une
+  « explication probable » que pour une **baisse** accompagnée d'un
+  phénomène gênant sur place. Une hausse n'est jamais imputée au temps
+  local, même si la neige ou le brouillard peuvent retenir des avions au
+  sol et gonfler la présence comptée : la page le dit comme une
+  possibilité. Une journée à zéro appareil n'est pas imputée non plus, car
+  un récepteur hors service reste plus probable qu'une fermeture.
+- **Deux API, selon l'âge de la journée.** La réanalyse ERA5 couvre tout
+  l'historique, mais ne reconstitue ni les orages ni le brouillard : sur les
+  317 premiers écarts, elle n'en donnait aucun, été américain compris. Les
+  journées récentes passent donc par la prévision archivée. Son historique
+  se révèle limité à 70 jours environ, et non aux 92 annoncés ; au-delà, la
+  réanalyse prend le relais.
+- **Ce que disent les 317 premiers écarts.** Une météo gênante accompagne
+  15 % des baisses et 20 % des hausses. Elle n'explique donc qu'une minorité
+  d'écarts, la plupart venant de la couverture du réseau. Les cas où elle
+  compte sont nets : Taipei le 23 octobre, en plein typhon (orages, rafales
+  à 107 km/h, 69 mm de pluie, −74 %), ou LaGuardia le 27 novembre (rafales
+  à 94 km/h, −86 %).
+
+La section *Ce qui sort de l'ordinaire* donne la phrase météo de chaque
+écart, et le Journal du ciel la reçoit parmi ses faits.
 
 ## Le tableau de bord mesure aussi le pipeline
 

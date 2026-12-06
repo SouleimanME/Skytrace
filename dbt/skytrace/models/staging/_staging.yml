@@ -123,6 +123,18 @@ models:
                 min_value: -180
                 max_value: 180
 
+  - name: stg_open_meteo__weather
+    description: >
+      Meteo horaire des journees inhabituelles, typee et dedoublonnee. Cle :
+      (airport_id, heure).
+    columns:
+      - name: airport_id
+        data_tests:
+          - not_null
+      - name: heure
+        data_tests:
+          - not_null
+
   - name: stg_open_meteo__air_quality
     description: >
       Qualite de l'air horaire par aeroport, typee. Cle : (airport_icao,

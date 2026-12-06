@@ -74,6 +74,26 @@ def write_parquet(
     return WriteResult(uri=str(local), size_bytes=size)
 
 
+def read_parquet(key: str, settings: Settings | None = None) -> pa.Table | None:
+    """Lit une table du lac, ou rend None si elle n'existe pas encore.
+
+    Pour les fichiers que l'ingestion complete au fil de l'eau (lire, ajouter,
+    reecrire) : un fichier absent n'est pas une erreur, c'est le debut.
+    """
+    settings = settings or get_settings()
+    if settings.uses_r2:
+        from pyarrow.fs import FileType
+
+        fs = _s3_filesystem(settings)
+        path = f"{settings.r2_bucket}/raw/{key}"
+        if fs.get_file_info(path).type == FileType.NotFound:
+            return None
+        return pq.read_table(path, filesystem=fs)
+
+    local = settings.raw_dir / key
+    return pq.read_table(str(local)) if local.exists() else None
+
+
 def object_age_seconds(key: str, settings: Settings | None = None) -> float | None:
     """Age (en secondes) d'un objet du lac, ou None s'il n'existe pas.
 

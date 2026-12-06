@@ -519,6 +519,86 @@ def render_briefing(database: Path, snapshot_key: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# « Expliquer ce graphique » (sous chaque graphique)
+# ---------------------------------------------------------------------------
+#: Lectures gardées en mémoire, toutes sessions confondues.
+LECTURES_MAX = 300
+
+
+@st.cache_resource(show_spinner=False)
+def lectures() -> dict[str, dict[str, Any]]:
+    """Lectures déjà rédigées, par graphique ET par données.
+
+    Deux visiteurs devant le même graphique, sur les mêmes données, partagent
+    la même lecture : un seul appel au modèle par graphique et par mise à
+    jour de l'entrepôt, quel que soit le nombre de clics.
+    """
+    return {}
+
+
+def render_lecture(figure: Any, cle: str, titre: str) -> None:
+    """Le bouton sous un graphique, puis les trois lignes de lecture une fois demandées."""
+    if not agent_available() or os.environ.get("SKYTRACE_LECTURE", "1") == "0":
+        return
+    from skytrace.agent.lecture import donnees_de_la_figure, empreinte, expliquer
+
+    donnees = donnees_de_la_figure(figure, titre)
+    if not donnees["series"]:
+        return
+    identifiant = f"{cle}:{empreinte(donnees)}"
+    ouvertes = st.session_state.setdefault("lectures_ouvertes", set())
+    if identifiant not in ouvertes:
+        if not st.button(
+            "Expliquer ce graphique",
+            key=f"lecture_{cle}",
+            type="tertiary",
+            help="Trois lignes rédigées par Claude d'après les données exactes du graphique.",
+        ):
+            return
+        ouvertes.add(identifiant)
+
+    memoire = lectures()
+    if identifiant not in memoire:
+        # Une lecture nouvelle compte dans le plafond du jour du copilote.
+        if not daily_quota().try_consume():
+            st.caption("Plafond de lectures du jour atteint sur la démo. Revenez demain.")
+            return
+        try:
+            with st.spinner("Lecture du graphique"):
+                memoire[identifiant] = expliquer(donnees, client=anthropic_client())
+        except Exception:  # noqa: BLE001 - une lecture manquée ne casse pas la page
+            ouvertes.discard(identifiant)
+            st.caption("Lecture indisponible pour le moment.")
+            return
+        while len(memoire) > LECTURES_MAX:
+            memoire.pop(next(iter(memoire)))
+
+    lecture = memoire[identifiant]
+    if not lecture["lignes"]:
+        st.caption("Aucune phrase n'a passé la vérification des chiffres : rien à afficher.")
+        return
+    n = lecture["chiffres_verifies"]
+    note = (
+        f"{n} chiffre{'s' if n > 1 else ''} vérifié{'s' if n > 1 else ''} contre les "
+        "données du graphique"
+        if n
+        else "Aucun chiffre cité"
+    )
+    if lecture["retirees"]:
+        note += f" ; {lecture['retirees']} phrase(s) retirée(s), un chiffre n'y était pas justifié"
+    points = "".join(f"<li>{html.escape(ligne)}</li>" for ligne in lecture["lignes"])
+    st.markdown(
+        '<div class="lecture">'
+        '<p class="byline">Lecture rédigée par Claude, d’après les '
+        f"{lecture['points']} points du graphique</p>"
+        f"<ul>{points}</ul>"
+        f'<p class="lecture-note">{html.escape(note)}.</p>'
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Page : architecture
 # ---------------------------------------------------------------------------
 ARCHITECTURE_SVG = """

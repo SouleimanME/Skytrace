@@ -550,6 +550,14 @@ code{ font-family:'JetBrains Mono',monospace; }
 /* ------------------------------------------------------------------ */
 /* Journal du ciel : une colonne de lecture, sources repliees dessous   */
 /* ------------------------------------------------------------------ */
+/* Lecture d'un graphique par Claude : bleu = redige par un modele. */
+.lecture{ border-left:2px solid var(--ai); padding:var(--s-1) 0 var(--s-1) var(--s-3);
+  margin:0 0 var(--s-4); max-width:72ch; }
+.lecture .byline{ font-size:var(--t-xs); margin:0 0 var(--s-1); }
+.lecture ul{ margin:0; padding-left:1.1em; }
+.lecture li{ margin:0 0 var(--s-1); line-height:1.5; }
+.lecture-note{ color:var(--dim); font-size:var(--t-xs); margin:var(--s-1) 0 0; }
+
 .ecart-meteo{ display:block; margin-top:var(--s-1); color:var(--text); }
 
 .journal{ max-width:68ch; margin:var(--s-4) 0 var(--s-6); }
@@ -1557,6 +1565,17 @@ def display_region() -> str:
 inject_theme()
 
 
+def graphique(figure, cle: str, titre: str) -> None:
+    """Un graphique, et sous lui le bouton « Expliquer ce graphique ».
+
+    `cle` identifie le graphique (stable d'une page à l'autre) ; `titre` est
+    ce que le modèle lit en premier. La lecture part des données de la figure
+    elle-même : voir src/skytrace/agent/lecture.py.
+    """
+    st.plotly_chart(figure, width="stretch", config=chart_config())
+    copilote.render_lecture(figure, cle, titre)
+
+
 def render_hero() -> None:
     """En-tete du projet, sur la page Radar seulement.
 
@@ -1842,7 +1861,7 @@ def render_history(icao24: str) -> None:
     courbe.update_traces(line={"width": 2.2, "color": TOKENS["accent"]}, marker={"size": 5})
     style_fig(courbe, height=190)
     courbe.update_layout(margin={"l": 8, "r": 8, "t": 6, "b": 4}, showlegend=False)
-    st.plotly_chart(courbe, width="stretch", config=chart_config())
+    graphique(courbe, "altitude_appareil", "Altitude de l'appareil sur ses derniers relevés")
     st.caption(
         f"{len(historique)} relevés de cet appareil depuis le début de la "
         "collecte. Les points ne sont pas une trajectoire : entre deux "
@@ -2357,7 +2376,7 @@ def render_signal_section() -> None:
             }
         )
         style_fig(barres, height=240)
-        st.plotly_chart(barres, width="stretch", config=chart_config())
+        graphique(barres, "qualite_signal", "Qualité du signal reçu")
         st.caption(
             f"Écart entre l'instant du relevé et la dernière position émise par "
             f"l'appareil. La médiane est d'une seconde, mais la queue de "
@@ -2434,7 +2453,7 @@ def render_fleet_age() -> None:
     )
     style_fig(graphe, height=430)
     graphe.update_layout(margin={"l": 8, "r": 70, "t": 8, "b": 6})
-    st.plotly_chart(graphe, width="stretch", config=chart_config())
+    graphique(graphe, "age_flottes", "Âge des flottes")
 
     plus_vieille = ages.iloc[0]
     plus_jeune = ages.iloc[-1]
@@ -2523,7 +2542,7 @@ def render_snapshot_series() -> None:
         # relevé survolé et en affiche les valeurs. Une barre en plus est
         # redondante, et Plotly la dessine large et opaque.
         series.update_xaxes(showspikes=False)
-        st.plotly_chart(series, width="stretch", config=chart_config())
+        graphique(series, "trafic_par_releve", "Trafic relevé par relevé")
         st.caption(
             f"{len(per_snapshot)} relevés. Chaque point est une exécution du "
             "pipeline : la granularité réelle de la collecte."
@@ -2878,7 +2897,7 @@ def render_radar() -> None:
             )
             barres.update_xaxes(visible=False)
             barres.update_yaxes(automargin=True, ticklabelstandoff=6)
-            st.plotly_chart(barres, width="stretch", config=chart_config())
+            graphique(barres, "phases_de_vol", "Phases de vol au relevé affiché")
 
             st.metric(
                 "Altitude médiane",
@@ -3110,7 +3129,7 @@ def render_hourly_trend() -> None:
             fillcolor=TOKENS["accent_soft"],
         )
         style_fig(trend, height=300)
-        st.plotly_chart(trend, width="stretch", config=chart_config())
+        graphique(trend, "tendance_horaire", "Tendance horaire du trafic")
         st.caption(
             "Agrégat issu de `fct_traffic_hourly`. C'est ici que le creux "
             "nocturne et le pic du matin deviennent visibles."
@@ -3152,7 +3171,7 @@ def render_rankings() -> None:
             }
         )
         style_fig(chart, height=420)
-        st.plotly_chart(chart, width="stretch", config=chart_config())
+        graphique(chart, "pays_immatriculation", "Pays d'immatriculation")
 
     with airports_column:
         st.subheader("Aéroports les plus actifs")
@@ -3381,7 +3400,7 @@ def render_fleet() -> None:
                 }
             )
             style_fig(bar, height=360)
-            st.plotly_chart(bar, width="stretch", config=chart_config())
+            graphique(bar, "compagnies", "Compagnies les plus présentes")
 
         with fleet_right:
             # DEUX FACONS DE COMPTER, ET ELLES NE DISENT PAS LA MEME CHOSE.
@@ -3457,7 +3476,7 @@ def render_fleet() -> None:
                 bargap=0.35,
             )
             barres.update_xaxes(visible=False)
-            st.plotly_chart(barres, width="stretch", config=chart_config())
+            graphique(barres, "constructeurs", "Constructeurs, part du trafic commercial")
 
             duopole = makers.loc[makers["constructeur"].isin(["Airbus", "Boeing"]), "part"].sum()
             duopole_cellules = cellules.loc[
@@ -3514,7 +3533,7 @@ def render_fleet() -> None:
                 title={"text": "Modèles d'avions les plus vus", "y": 0.97},
                 margin={"l": 8, "r": 44, "t": 48, "b": 6},
             )
-            st.plotly_chart(model_chart, width="stretch", config=chart_config())
+            graphique(model_chart, "modeles", "Modèles d'avions les plus vus")
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -3676,7 +3695,7 @@ def render_air_quality() -> None:
             )
             scatter.update_traces(marker={"size": 7, "opacity": 0.75})
             style_fig(scatter, height=360)
-            st.plotly_chart(scatter, width="stretch", config=chart_config())
+            graphique(scatter, "trafic_no2", "Trafic et NO2 autour des aéroports")
 
         render_uncertainty()
 
@@ -3723,7 +3742,7 @@ def render_diurnal_cycle() -> None:
     )
     style_fig(courbe, height=300)
     courbe.update_xaxes(dtick=3, ticksuffix=" h")
-    st.plotly_chart(courbe, width="stretch", config=chart_config())
+    graphique(courbe, "cycle_diurne", "Cycle jour / nuit du trafic")
 
     pic = cycle.loc[cycle["positions"].idxmax()]
     creux = cycle.loc[cycle["positions"].idxmin()]
@@ -3815,7 +3834,7 @@ def render_collection_punctuality() -> None:
     )
     style_fig(barres, height=280)
     barres.update_layout(margin={"l": 8, "r": 8, "t": 18, "b": 6})
-    st.plotly_chart(barres, width="stretch", config=chart_config())
+    graphique(barres, "ponctualite", "Ponctualité de la collecte : écarts entre relevés")
     st.caption(
         f"Cadence déclarée : {SCHEDULE_MINUTES} min. Écart médian réellement "
         f"observé : **{ecarts['minutes'].median():.0f} min**, soit plus du "
@@ -3862,7 +3881,7 @@ def render_coverage() -> None:
     )
     barres.update_traces(marker={"color": TOKENS["accent"], "opacity": 0.9})
     style_fig(barres, height=290)
-    st.plotly_chart(barres, width="stretch", config=chart_config())
+    graphique(barres, "couverture", "Couverture du réseau de récepteurs")
 
     total = couverture["positions"].sum()
     deux_premieres = couverture.head(2)["positions"].sum()
@@ -4186,7 +4205,7 @@ def render_model_drift() -> None:
             title={"text": "Désaccords francs avec la base déclarée", "y": 0.97},
             margin={"l": 8, "r": 8, "t": 46, "b": 6},
         )
-        st.plotly_chart(barres, width="stretch", config=chart_config())
+        graphique(barres, "derive_modele", "Désaccords francs avec la base déclarée")
 
     st.caption(
         f"Modèle entraîné le **{str(etat['version'])[:10]}**, exactitude "
@@ -4663,7 +4682,7 @@ def render_ecarts() -> None:
         yaxis_title="appareils par relevé",
         hovermode="x unified",
     )
-    st.plotly_chart(fig, width="stretch", config=chart_config())
+    graphique(fig, "ecart_aeroport", "Présence autour de l'aéroport face à sa normale")
 
 
 def render_briefing_card(snapshot_key: str) -> None:

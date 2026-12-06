@@ -101,7 +101,9 @@ jobs:
 
       - name: Installation
         # `agent` : le client Anthropic, pour le Journal du ciel.
-        run: pip install -e ".[transform,agent]"
+        # `ml` : scikit-learn, pour la prevision du trafic. Le cache pip
+        # (setup-python) evite de le retelecharger a chaque passage.
+        run: pip install -e ".[transform,agent,ml]"
 
       - name: Verification de l'acces R2
         run: skytrace storage-check
@@ -204,6 +206,15 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: skytrace journal --rattraper 7
+
+      - name: Prevision du trafic
+        # Les 24 prochaines heures, par le modele qui gagne le backtest sur
+        # les quatre dernieres semaines (voir src/skytrace/prevision.py).
+        # Quelques secondes de calcul, aucun service exterieur. Jamais
+        # bloquante : sans elle, la demo garde la prevision precedente et
+        # en affiche la date.
+        continue-on-error: true
+        run: skytrace prevoir
 
       - name: Publication de l'entrepot de service
         # CE QUE LA DEMO PUBLIQUE LIT. Le conteneur gratuit de Streamlit ne

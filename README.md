@@ -566,6 +566,54 @@ UTC, dans cet ordre : orages, neige, pluie verglaçante, rafales d'au moins
 La section *Ce qui sort de l'ordinaire* donne la phrase météo de chaque
 écart, et le Journal du ciel la reçoit parmi ses faits.
 
+## Les 24 prochaines heures
+
+À chaque collecte, `skytrace prevoir` prévoit le nombre d'avions en vol dans
+le monde, heure par heure, pour les 24 heures suivantes
+([`prevision.py`](src/skytrace/prevision.py)). Trois modèles sont en
+concurrence :
+
+| Modèle | Ce qu'il fait |
+|---|---|
+| Même heure la veille | La référence naïve : un modèle qui ne la bat pas n'apporte rien. |
+| Normale des 4 semaines | Médiane de la même heure sur les quatre semaines précédentes : elle porte le cycle du jour et celui de la semaine. |
+| Gradient boosting | Prédit l'écart à cette normale, à partir du calendrier et des écarts récents (à l'instant de la prévision, la veille et la semaine précédente à l'heure visée). |
+
+**Le modèle publié est celui qui gagne le backtest**, recalculé à chaque
+prévision. Le backtest porte sur quatre semaines glissantes, chacune prédite
+par un modèle qui n'a rien vu d'elle ni de la suite. Les trois scores sont
+affichés, semaine par semaine, y compris quand le boosting perd. Erreur
+relative moyenne mesurée en décembre 2026 sur 105 jours :
+
+| Modèle | Erreur moyenne | Semaine de Thanksgiving |
+|---|---|---|
+| Gradient boosting | 6,3 % | 12,1 % |
+| Même heure la veille | 7,6 % | 12,2 % |
+| Normale des 4 semaines | 8,4 % | 12,5 % |
+
+Le boosting gagne, mais d'un point et demi. Une semaine inhabituelle pèse
+plus que le choix du modèle : aucun des trois n'anticipe un jour férié
+qu'il n'a jamais vu.
+
+Deux réglages viennent de ce que la donnée a montré :
+
+- **Un relevé tronqué n'est pas une heure calme.** Une réponse partielle de
+  la source a compté 521 avions au lieu de 9 000. Une heure sous la moitié de
+  sa normale est traitée comme manquante, sinon elle fausserait la normale
+  des quatre semaines suivantes.
+- **Des arbres sobres.** Avec quinze semaines d'historique, chaque couple
+  jour × heure n'est vu qu'une quinzaine de fois. Les premiers arbres
+  apprenaient une semaine par cœur et faisaient sauter la prévision de dix
+  points d'une heure à l'autre. Avec des feuilles de 300 exemples au moins
+  et des écarts lissés sur trois heures, la courbe prévue est plus lisse que
+  la série réelle, pour une erreur légèrement meilleure.
+
+La plage affichée autour de la prévision reprend les 10e et 90e centiles
+des erreurs du backtest à la même échéance. Chaque prévision est archivée
+sur le lac (`previsions/AAAA-MM-JJ.json`) : une fois l'heure passée, la page
+la compare au réalisé et dit si l'observé est bien tombé dans la plage
+annoncée environ huit fois sur dix.
+
 ## Le tableau de bord mesure aussi le pipeline
 
 Un onglet **Coulisses** rassemble ce qu'un tableau de bord montre rarement :

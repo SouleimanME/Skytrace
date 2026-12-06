@@ -15,6 +15,7 @@ de la meme maniere depuis un terminal, depuis Dagster ou depuis la CI.
     skytrace dashboard           # lance le tableau de bord Streamlit
     skytrace watchdog            # echoue si la collecte s'est arretee
     skytrace publier-sante       # publie l'etat du pipeline en JSON sur le lac
+    skytrace prevoir             # prevision du trafic a 24 h, archivee sur le lac
     skytrace journal             # redige le Journal du ciel des journees refermees
     skytrace backfill            # comble les trous de la serie (compte OpenSky requis)
     skytrace model train         # entraine et enregistre le classifieur
@@ -284,6 +285,35 @@ def cmd_journal(args: argparse.Namespace) -> int:
     if not editions:
         print("Aucune edition a rediger.")
     return CODE_OK
+
+
+def cmd_prevoir(_: argparse.Namespace) -> int:
+    """Prevoit le trafic des 24 prochaines heures et archive la prevision sur le lac.
+
+    Lit l'entrepot local en lecture seule, juste apres la collecte. Un echec
+    est signale mais ne compromet rien : la demo garde la prevision
+    precedente, et sa date le dit.
+    """
+    import duckdb
+
+    from skytrace import prevision
+
+    settings = get_settings()
+    with duckdb.connect(str(settings.resolved_duckdb_path), read_only=True) as connexion:
+        connexion.execute("SET TimeZone = 'UTC'")
+        releves = connexion.execute(prevision.SERIE_SQL).df()
+    doc = prevision.prevoir(releves)
+    if doc is None:
+        print("Historique trop court : pas de prevision.")
+        return 0
+    chemin = prevision.archiver(settings, doc)
+    scores = ", ".join(
+        f"{nom} {100 * m['erreur_moyenne']:.1f} %"
+        for nom, m in doc["evaluation"]["modeles"].items()
+    )
+    print(f"Prevision {doc['modele']} depuis {doc['origine']} -> {chemin}")
+    print(f"  backtest (erreur relative moyenne) : {scores}")
+    return 0
 
 
 def cmd_model(args: argparse.Namespace) -> int:
@@ -1007,6 +1037,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Publie l'etat du pipeline en JSON a la racine du lac.",
     )
     sante.set_defaults(handler=cmd_publier_sante)
+
+    prevoir = subparsers.add_parser(
+        "prevoir",
+        help="Prevoit le trafic mondial des 24 prochaines heures (backtest compris).",
+    )
+    prevoir.set_defaults(handler=cmd_prevoir)
 
     journal = subparsers.add_parser(
         "journal",

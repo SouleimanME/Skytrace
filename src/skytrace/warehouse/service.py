@@ -17,7 +17,9 @@ agregees, elles, couvrent l'historique entier. Les schemas `staging` et `interme
 ne sont pas copies. S'y ajoute `journal.editions` : les editions du Journal du
 ciel, dont l'original vit sur le bucket (voir src/skytrace/agent/journal.py),
 et `pipeline.passages` : les derniers passages de la collecte, une ligne par
-execution (voir src/skytrace/passages.py).
+execution (voir src/skytrace/passages.py), et le schema `prevision` : les
+previsions du trafic archivees, la derniere avec son backtest, et la serie
+observee recente pour les juger (voir src/skytrace/prevision.py).
 
 COMMENT IL EST PUBLIE, POUR QUE LA DEMO NE LISE JAMAIS UN FICHIER A MOITIE
 ECRIT. Le fichier est televerse sous un nom unique, horodate ; le manifeste
@@ -94,12 +96,14 @@ def construire(
     jours: int = JOURS_PAR_DEFAUT,
     editions: list[dict] | None = None,
     passages: list[dict] | None = None,
+    previsions: list[dict] | None = None,
 ) -> dict:
     """Ecrit dans `cible` un entrepot de service tire de `source`. Rend un resume.
 
     `editions` : les editions du Journal du ciel, copiees dans
     `journal.editions` (une ligne par journee, l'edition en JSON).
     `passages` : les passages de la collecte, mis a plat dans `pipeline.passages`.
+    `previsions` : les previsions archivees, de la plus ancienne a la plus recente.
 
     `source` n'est ouvert qu'en lecture. Les noms de tables viennent du
     catalogue de DuckDB, pas d'une entree exterieure ; ils sont tout de meme
@@ -143,6 +147,29 @@ def construire(
         positions, dernier = connexion.execute(
             f'select count(*), max(snapshot_at) from marts."{TABLE_DETAILLEE}"'  # noqa: S608
         ).fetchone()
+        # La serie que la prevision cherche a predire, heure par heure : la
+        # demo y compare les previsions publiees, une fois l'heure passee.
+        from skytrace import prevision
+
+        connexion.execute("create schema prevision")
+        try:
+            connexion.execute(
+                "create table prevision.observe as "
+                "select date_trunc('hour', snapshot_at) as heure, median(en_vol) as en_vol "
+                "from (select snapshot_at, count(*) filter ("
+                "  where flight_phase <> 'sol' and not is_position_stale) as en_vol "
+                "  from source.marts.fct_aircraft_positions where ingestion_region = 'world' "
+                "  and snapshot_at > (select max(snapshot_at) "
+                "  from source.marts.fct_aircraft_positions) - to_days(cast(? as integer)) "
+                "  group by snapshot_at) group by 1 order by 1",
+                [prevision.OBSERVE_JOURS],
+            )
+        except duckdb.Error as exc:
+            # Un supplement : son absence ne prive pas la demo du reste.
+            logger.warning("Serie observee non copiee : %s", exc)
+            connexion.execute(
+                "create or replace table prevision.observe (heure timestamptz, en_vol double)"
+            )
         connexion.execute("detach source")
 
         connexion.execute("create schema journal")
@@ -167,6 +194,23 @@ def construire(
             marques = ", ".join("?" for _ in journal_des_passages.COLONNES)
             requete = f"insert into pipeline.passages values ({marques})"  # noqa: S608
             connexion.executemany(requete, lignes)
+        colonnes = ", ".join(f"{nom} {genre}" for nom, genre in prevision.POINTS)
+        connexion.execute(f"create table prevision.points ({colonnes})")
+        points = prevision.lignes_points(previsions or [])
+        if points:
+            # Seuls des `?` sont assembles : les valeurs passent en parametres.
+            marques = ", ".join("?" for _ in prevision.POINTS)
+            requete = f"insert into prevision.points values ({marques})"  # noqa: S608
+            connexion.executemany(requete, points)
+        connexion.execute(
+            "create table prevision.derniere (emise_le timestamptz, document varchar)"
+        )
+        if previsions:
+            derniere = previsions[-1]
+            connexion.execute(
+                "insert into prevision.derniere values (?, ?)",
+                [derniere.get("emise_le"), json.dumps(derniere, ensure_ascii=False)],
+            )
         connexion.execute("checkpoint")
 
     return {
@@ -176,6 +220,7 @@ def construire(
         "dernier_releve": dernier.isoformat() if dernier else None,
         "editions_journal": len(editions or []),
         "passages": len(lignes),
+        "previsions": len(previsions or []),
     }
 
 
@@ -215,7 +260,9 @@ def publier(
 
     with tempfile.TemporaryDirectory() as dossier:
         fichier = Path(dossier) / "service.duckdb"
-        resume = construire(source, fichier, jours, _editions(settings), _passages(settings))
+        resume = construire(
+            source, fichier, jours, _editions(settings), _passages(settings), _previsions(settings)
+        )
         manifeste = {
             "cle": cle,
             "sha256": empreinte(fichier),
@@ -268,6 +315,17 @@ def _passages(settings: Settings) -> list[dict]:
         return passages.lire(settings)
     except Exception as exc:  # noqa: BLE001 - le journal ne bloque pas la publication
         logger.warning("Passages illisibles, publies sans eux : %s", exc)
+        return []
+
+
+def _previsions(settings: Settings) -> list[dict]:
+    """Les previsions archivees ; aucune si l'archive est illisible."""
+    from skytrace import prevision
+
+    try:
+        return prevision.lire(settings)
+    except Exception as exc:  # noqa: BLE001 - la prevision ne bloque pas la publication
+        logger.warning("Previsions illisibles, publiees sans elles : %s", exc)
         return []
 
 

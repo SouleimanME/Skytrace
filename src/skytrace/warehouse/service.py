@@ -68,7 +68,11 @@ TABLE_DETAILLEE = "fct_aircraft_positions"
 #: Tables reduites a leurs derniers jours, et la colonne qui les date. La date
 #: de reference est le maximum de CHAQUE table : les deux restent alignees sur
 #: le dernier releve, meme si l'entrepot n'a pas ete mis a jour depuis.
-TABLES_DATEES = {TABLE_DETAILLEE: "snapshot_at", "fct_flights": "last_seen"}
+TABLES_DATEES = {
+    TABLE_DETAILLEE: "snapshot_at",
+    "fct_flights": "last_seen",
+    "fct_open_positions": "heure",
+}
 _BLOC = 8 * 1024 * 1024
 _IDENTIFIANT = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _CLE = re.compile(rf"{PREFIXE}/skytrace-[0-9]{{8}}T[0-9]{{6}}Z\.duckdb")

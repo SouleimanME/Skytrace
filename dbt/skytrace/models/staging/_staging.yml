@@ -187,3 +187,26 @@ models:
       - name: airline_name
         data_tests:
           - not_null
+
+  - name: stg_adsblol__positions
+    description: >
+      Releve ouvert adsb.lol des 30 derniers jours, type et dedoublonne.
+      Grain : un appareil, une heure.
+    columns:
+      - name: hex
+        data_tests:
+          - not_null
+      - name: zone
+        data_tests:
+          - not_null
+
+  - name: stg_adsblol__interrogations
+    description: Les zones qui ont repondu, heure par heure.
+
+  - name: stg_adsblol__zones
+    description: Les vingt zones du releve ouvert.
+    columns:
+      - name: zone
+        data_tests:
+          - not_null
+          - unique

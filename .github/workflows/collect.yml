@@ -67,6 +67,9 @@ jobs:
       # rattrapage des trous sans autre changement.
       OPENSKY_CLIENT_ID: ${{ secrets.OPENSKY_CLIENT_ID }}
       OPENSKY_CLIENT_SECRET: ${{ secrets.OPENSKY_CLIENT_SECRET }}
+      # Cle adsb.lol, FACULTATIVE (releve ouvert, licence ODbL). Sans elle :
+      # 500 requetes par jour, assez pour vingt zones par heure. Avec : 1 000.
+      ADSBLOL_API_KEY: ${{ secrets.ADSBLOL_API_KEY }}
       # Entrepot DuckDB local au runner (ephemere) : sert au garde-fou dbt.
       SKYTRACE_DUCKDB_PATH: ${{ github.workspace }}/data/warehouse/skytrace.duckdb
       # Lac brut sur R2 (identifiants en secrets).

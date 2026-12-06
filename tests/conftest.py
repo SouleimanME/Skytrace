@@ -22,6 +22,8 @@ def _isolate_from_dotenv(monkeypatch):
     chargement du `.env` pour toute la suite.
     """
     monkeypatch.setitem(Settings.model_config, "env_file", None)
+    # Le pipeline interroge adsb.lol : jamais depuis la suite de tests.
+    monkeypatch.setenv("SKYTRACE_ADSBLOL", "false")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

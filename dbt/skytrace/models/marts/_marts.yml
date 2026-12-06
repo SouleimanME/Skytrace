@@ -610,3 +610,105 @@ models:
                 values: ["complet", "local", "depart seul", "arrivee seule", "extremites inconnues"]
       - name: en_cours
         description: Vrai si l'appareil etait en vol au dernier releve.
+
+  # ---------------------------------------------------------------------
+  # Données ouvertes (adsb.lol, licence ODbL) : les seules tables de
+  # mouvements que la page des données ouvertes a le droit de republier.
+  # Leurs descriptions s'affichent telles quelles sur la page : accentuées.
+  # ---------------------------------------------------------------------
+  - name: fct_open_positions
+    description: >
+      Positions d'avions relevées chaque heure dans vingt zones du monde par
+      le réseau bénévole adsb.lol. Une ligne par appareil et par heure. Les
+      appareils dont le propriétaire a demandé la confidentialité (programmes
+      FAA LADD et PIA) sont retirés avant toute écriture. Licence : Open
+      Database License (ODbL), © contributeurs adsb.lol.
+    columns:
+      - name: heure
+        description: Heure UTC du relevé (un relevé par heure).
+        data_tests:
+          - not_null
+      - name: snapshot_at
+        description: Instant UTC de la réponse d'adsb.lol pour la zone.
+      - name: zone
+        description: >
+          Code de la zone, celui de son aéroport central (LHR, CDG, LOS…).
+          Un appareil vu depuis deux cercles est rattaché au plus proche.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_adsblol__zones')
+                field: zone
+      - name: continent
+        description: Continent de la zone.
+      - name: hex
+        description: Adresse OACI 24 bits du transpondeur, en hexadécimal minuscule.
+        data_tests:
+          - not_null
+      - name: callsign
+        description: Indicatif de vol transmis (AFR123…), vide s'il n'est pas transmis.
+      - name: registration
+        description: Immatriculation, d'après la base d'adsb.lol.
+      - name: type_code
+        description: Code type OACI de l'appareil (A320, B738…).
+      - name: latitude
+        description: Latitude en degrés décimaux (WGS84).
+        data_tests:
+          - not_null
+      - name: longitude
+        description: Longitude en degrés décimaux (WGS84).
+        data_tests:
+          - not_null
+      - name: altitude_ft
+        description: Altitude barométrique en pieds ; vide pour un appareil au sol.
+      - name: au_sol
+        description: Vrai si l'appareil se déclare au sol.
+      - name: vitesse_kt
+        description: Vitesse sol en nœuds.
+      - name: cap_deg
+        description: Route sur le sol en degrés (0 = nord).
+      - name: source_position
+        description: >
+          Origine de la position : adsb_icao (émise par l'appareil), mlat
+          (multilatération entre récepteurs), tisb (rediffusée par le sol)…
+      - name: distance_nm
+        description: Distance au centre de la zone, en milles nautiques.
+
+  - name: fct_open_zone_hourly
+    description: >
+      Trafic visible par zone et par heure dans le relevé ouvert adsb.lol.
+      Une zone qui a répondu sans aucun appareil vaut zéro ; une zone non
+      interrogée (quota, panne) n'a pas de ligne. Licence : ODbL,
+      © contributeurs adsb.lol.
+    columns:
+      - name: heure
+        description: Heure UTC du relevé.
+        data_tests:
+          - not_null
+      - name: zone
+        description: Code de la zone (aéroport central).
+        data_tests:
+          - not_null
+      - name: nom
+        description: Ville de l'aéroport central.
+      - name: continent
+        description: Continent de la zone.
+      - name: appareils_recus
+        description: >
+          Appareils renvoyés par adsb.lol, avant le retrait des appareils
+          confidentiels, des positions périmées et des doublons entre zones.
+      - name: appareils
+        description: Appareils retenus dans la zone après ce nettoyage.
+        data_tests:
+          - not_null
+      - name: en_vol
+        description: Appareils retenus en vol.
+      - name: au_sol
+        description: Appareils retenus au sol.
+      - name: par_multilateration
+        description: >
+          Appareils localisés par multilatération (récepteurs croisés) plutôt
+          que par leur propre position : un indice de la densité du réseau.
+      - name: altitude_mediane_ft
+        description: Altitude médiane des appareils en vol, en pieds.

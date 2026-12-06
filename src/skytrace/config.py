@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # src/skytrace/config.py -> src/skytrace -> src -> <racine du projet>
@@ -119,6 +119,13 @@ class Settings(BaseSettings):
     r2_bucket: str | None = Field(default=None, alias="SKYTRACE_R2_BUCKET")
     r2_access_key_id: str | None = Field(default=None, alias="SKYTRACE_R2_ACCESS_KEY_ID")
     r2_secret_access_key: str | None = Field(default=None, alias="SKYTRACE_R2_SECRET_ACCESS_KEY")
+
+    # --- adsb.lol (releve ouvert, licence ODbL) ---------------------------
+    # Sans cle : 500 requetes par jour et par adresse IP, assez pour vingt
+    # zones par heure. Une cle gratuite double ce plafond. SecretStr : elle
+    # ne s'affiche jamais dans un journal ni dans une trace d'erreur.
+    adsblol_api_key: SecretStr | None = Field(default=None, alias="ADSBLOL_API_KEY")
+    adsblol_enabled: bool = Field(default=True, alias="SKYTRACE_ADSBLOL")
 
     # --- Divers ----------------------------------------------------------
     log_level: str = Field(default="INFO", alias="SKYTRACE_LOG_LEVEL")

@@ -115,6 +115,17 @@ def cmd_ingest_weather(_: argparse.Namespace) -> int:
     return CODE_OK
 
 
+def cmd_ingest_adsblol(_: argparse.Namespace) -> int:
+    from skytrace.ingestion.adsblol import ingest_adsblol
+
+    releve = ingest_adsblol()
+    if releve.saute:
+        print(f"Releve de l'heure deja ecrit -> {releve.cle}")
+    else:
+        print(f"{releve.lignes} appareil(s) sur {releve.zones} zone(s) -> {releve.cle or 'rien'}")
+    return CODE_OK
+
+
 def cmd_ingest_fleet(_: argparse.Namespace) -> int:
     from skytrace.ingestion import ingest_aircraft_db, ingest_airlines
 
@@ -821,6 +832,11 @@ def _pipeline(args: argparse.Namespace) -> int:
     # secondaire : un echec ne fait que repousser au passage suivant.
     _maybe_refresh_weather(get_settings())
 
+    # Releve ouvert adsb.lol (licence ODbL) : la seule source que la page des
+    # donnees ouvertes a le droit de republier. Secondaire : un echec ou un
+    # quota atteint ne touche pas au releve OpenSky deja ecrit.
+    _maybe_ingest_adsblol(get_settings())
+
     # Retention : borne le stockage (rester sous le palier gratuit R2).
     from skytrace.storage import prune_old_states
 
@@ -942,6 +958,20 @@ def _maybe_refresh_weather(settings) -> None:
         )
 
 
+def _maybe_ingest_adsblol(settings) -> None:
+    from skytrace.ingestion.adsblol import ingest_adsblol
+
+    try:
+        if not settings.adsblol_enabled:
+            return
+        releve = ingest_adsblol(settings)
+    except Exception as exc:  # noqa: BLE001 - source secondaire, on n'interrompt pas
+        logger.warning("Releve adsb.lol ignore : %s", type(exc).__name__)
+        return
+    if not releve.saute:
+        logger.info("Releve adsb.lol : %d appareil(s), %d zone(s)", releve.lignes, releve.zones)
+
+
 def _maybe_refresh_fleet(settings, *, max_age_days: float = 25.0) -> None:
     from skytrace.ingestion import ingest_aircraft_db, ingest_airlines
     from skytrace.storage import object_age_seconds
@@ -1002,6 +1032,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Recupere la meteo (Open-Meteo) des journees ou un aeroport s'est ecarte de sa normale.",
     )
     weather.set_defaults(handler=cmd_ingest_weather)
+
+    adsblol = subparsers.add_parser(
+        "ingest-adsblol",
+        help="Releve ouvert de l'heure (adsb.lol, licence ODbL) sur vingt zones du monde.",
+    )
+    adsblol.set_defaults(handler=cmd_ingest_adsblol)
 
     fleet = subparsers.add_parser(
         "ingest-fleet",

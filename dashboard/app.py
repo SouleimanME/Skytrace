@@ -435,6 +435,8 @@ h2{ font-size:var(--t-lg) !important; font-weight:650; font-stretch:var(--semi);
 h3{ font-size:var(--t-md) !important; font-weight:600; line-height:1.3;
   margin:0 0 var(--s-3); }
 code{ font-family:'JetBrains Mono',monospace; }
+/* La console SQL des donnees ouvertes : du code, donc la meme fonte. */
+.st-key-ouvert_sql textarea{ font-family:'JetBrains Mono',monospace; font-size:var(--t-sm); }
 
 /* ------------------------------------------------------------------ */
 /* En-tete du projet                                                   */
@@ -4865,7 +4867,8 @@ def _render_body() -> None:
         f"Dernier relevé : {last_seen:%Y-%m-%d %H:%M:%S} UTC | "
         f"Page rafraîchie à {datetime.now(UTC):%H:%M:%S} UTC | "
         f"Entrepôt : {SETTINGS.resolved_duckdb_path.name} | "
-        "Sources : OpenSky Network + OurAirports + Open-Météo + OpenFlights"
+        "Sources : OpenSky Network (Schäfer et al., IPSN 2014) + adsb.lol (ODbL) + "
+        "OurAirports + Open-Météo + OpenFlights"
     )
 
 
@@ -5080,11 +5083,23 @@ def page_architecture() -> None:
     copilote.page_architecture(THEME)
 
 
+def page_donnees() -> None:
+    import donnees
+
+    donnees.page_donnees(SETTINGS.resolved_duckdb_path, SETTINGS.dbt_project_dir, THEME, graphique)
+
+
 st.navigation(
     [
         st.Page(page_radar, title="Radar", icon=":material/radar:", default=True),
         st.Page(
             page_copilot, title="Copilote IA", icon=":material/auto_awesome:", url_path="copilote"
+        ),
+        st.Page(
+            page_donnees,
+            title="Données ouvertes",
+            icon=":material/dataset:",
+            url_path="donnees",
         ),
         st.Page(
             page_architecture,

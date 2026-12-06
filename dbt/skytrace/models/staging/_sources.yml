@@ -81,6 +81,41 @@ sources:
           - name: heure
             description: Heure de l'observation (UTC).
 
+      - name: adsblol_positions
+        description: >
+          Releve ouvert adsb.lol (licence ODbL) : appareils vus dans vingt
+          cercles de 250 milles nautiques, un fichier par heure. Les
+          appareils confidentiels (FAA LADD, PIA) sont retires a l'ingestion.
+        loaded_at_field: ingested_at
+        freshness:
+          warn_after: { count: 3, period: hour }
+          error_after: { count: 48, period: hour }
+        meta:
+          external_location: >-
+            read_parquet(
+              '{{ env_var("SKYTRACE_LAKE_URI") }}/adsblol/**/*.parquet',
+              hive_partitioning = true,
+              union_by_name = true
+            )
+
+      - name: adsblol_interrogations
+        description: >
+          Une ligne par zone qui a repondu, chaque heure : distingue une zone
+          vide d'une zone non interrogee (quota, panne).
+        meta:
+          external_location: >-
+            read_parquet(
+              '{{ env_var("SKYTRACE_LAKE_URI") }}/adsblol_interrogations/**/*.parquet',
+              hive_partitioning = true,
+              union_by_name = true
+            )
+
+      - name: adsblol_zones
+        description: Les vingt zones du releve ouvert, ecrites par l'ingestion.
+        meta:
+          external_location: >-
+            read_parquet('{{ env_var("SKYTRACE_LAKE_URI") }}/adsblol_zones/zones.parquet')
+
       - name: model_predictions
         description: >
           Sorties du classifieur d'appareils (skytrace model score). Une ligne

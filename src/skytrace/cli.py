@@ -14,6 +14,7 @@ de la meme maniere depuis un terminal, depuis Dagster ou depuis la CI.
     skytrace dashboard           # lance le tableau de bord Streamlit
     skytrace watchdog            # echoue si la collecte s'est arretee
     skytrace publier-sante       # publie l'etat du pipeline en JSON sur le lac
+    skytrace journal             # redige le Journal du ciel des journees refermees
     skytrace backfill            # comble les trous de la serie (compte OpenSky requis)
     skytrace model train         # entraine et enregistre le classifieur
     skytrace model info          # decrit la version en service
@@ -216,6 +217,53 @@ def cmd_publier_sante(_: argparse.Namespace) -> int:
     if document["dernier_releve_il_y_a_heures"] is not None:
         print(f"  dernier releve il y a {document['dernier_releve_il_y_a_heures']:.2f} h")
     return 0
+
+
+def cmd_journal(args: argparse.Namespace) -> int:
+    """Redige et archive le Journal du ciel des journees refermees qui n'en ont pas.
+
+    Sans cle Anthropic, ne fait rien et le dit : la collecte ne doit pas
+    dependre d'un service de redaction. Une journee deja publiee n'est pas
+    reecrite (sauf `--forcer`) : rejouer la commande ne coute rien.
+    """
+    from datetime import date
+
+    from skytrace.agent import journal
+    from skytrace.agent.sql import Sandbox
+
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        print("ANTHROPIC_API_KEY absente : Journal du ciel non redige.")
+        return CODE_OK
+    settings = get_settings()
+    if not settings.resolved_duckdb_path.exists():
+        logger.error("Entrepot introuvable : %s", settings.resolved_duckdb_path)
+        return CODE_ECHEC_PASSAGER
+    try:
+        jour = date.fromisoformat(args.jour) if args.jour else None
+    except ValueError:
+        logger.error("Date attendue au format AAAA-MM-JJ : %r", args.jour)
+        return CODE_ECHEC_PASSAGER
+
+    try:
+        editions = journal.publier_editions(
+            settings,
+            Sandbox(settings.resolved_duckdb_path),
+            rattraper=args.rattraper,
+            jour=jour,
+            forcer=args.forcer,
+        )
+    except Exception as exc:  # noqa: BLE001 - message clair pour l'operateur
+        logger.error("Journal du ciel non redige : %s", exc)
+        return CODE_ECHEC_PASSAGER
+    for edition in editions:
+        verif = edition["verification"]
+        print(
+            f"{edition['jour']} | {edition['titre']} | {verif['chiffres_verifies']} chiffres "
+            f"verifies, {len(verif['paragraphes_retires'])} paragraphe(s) retire(s)"
+        )
+    if not editions:
+        print("Aucune edition a rediger.")
+    return CODE_OK
 
 
 def cmd_model(args: argparse.Namespace) -> int:
@@ -872,6 +920,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Publie l'etat du pipeline en JSON a la racine du lac.",
     )
     sante.set_defaults(handler=cmd_publier_sante)
+
+    journal = subparsers.add_parser(
+        "journal",
+        help="Redige le Journal du ciel des journees refermees (cle Anthropic requise).",
+    )
+    journal.add_argument(
+        "--rattraper",
+        type=int,
+        default=1,
+        help="Journees recentes a completer si elles manquent (defaut : 1, maximum : 14).",
+    )
+    journal.add_argument("--jour", help="Une journee precise, AAAA-MM-JJ.")
+    journal.add_argument("--forcer", action="store_true", help="Reecrit une edition deja publiee.")
+    journal.set_defaults(handler=cmd_journal)
 
     service = subparsers.add_parser(
         "publier-entrepot",

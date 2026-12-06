@@ -109,6 +109,7 @@ exactement ce qu'il faut à un agent pour répondre juste. La couche IA
 | **Outils** (`tools.py`) | `run_sql`, `render_chart`, `describe_table`, `pipeline_status`, à schémas stricts. |
 | **Catalogue** (`catalog.py`) | Généré depuis l'entrepôt et `_marts.yml` : le modèle voit les descriptions écrites pour les humains. |
 | **Briefing** (`briefing.py`) | Six agrégats calculés en SQL, rédigés en sortie structurée (schéma JSON) pour la carte d'accueil du radar. |
+| **Journal du ciel** (`journal.py`, onglet *Journal*) | Une édition par journée UTC, rédigée par la collecte à partir de dix requêtes fixes ; chaque chiffre est vérifié contre les faits cités avant parution. Voir plus bas. |
 | **Évaluations** (`evals.py`, `evals/cas.yaml`) | Questions dont la réponse attendue se recalcule sur l'entrepôt du jour, plus un cas d'injection destructrice. |
 | **Serveur MCP** (`mcp_server.py`) | Les mêmes outils, dans le même bac à sable, pour Claude Code ou Claude Desktop. |
 
@@ -456,6 +457,51 @@ relevé par demi-heure ne surprend pas chaque avion près d'un aéroport. Les
 liaisons affichées comptent donc des vols *observés*, et favorisent les
 régions bien couvertes.
 
+## Journal du ciel
+
+Chaque jour, la collecte referme la journée UTC de la veille et en tire une
+page datée : le volume comparé aux quatre mêmes jours de semaine précédents,
+les vols reconstitués et la plus longue liaison, les aéroports sortis de
+leur normale, les codes d'urgence, les records. Les éditions sont archivées
+sur R2 (`journal/AAAA-MM-JJ.json`) et copiées dans l'entrepôt de service :
+le site garde une page par jour, même quand personne ne le visite.
+
+- **Le modèle rédige, il ne calcule pas.** Dix requêtes SQL fixes
+  ([`journal.py`](src/skytrace/agent/journal.py)) produisent les faits ;
+  Claude les reçoit en JSON et rend une édition en sortie structurée, où
+  chaque paragraphe désigne les faits dont il tire ses chiffres.
+- **Chaque chiffre est vérifié avant parution.** Tout nombre écrit doit se
+  retrouver, à l'arrondi près, dans les faits que son paragraphe cite. La
+  règle est déterministe : il n'y a pas de second modèle pour juger. Un
+  chiffre inventé, ou pris dans un fait que le paragraphe ne cite pas, est
+  donc toujours détecté. Le modèle reçoit ses erreurs et corrige une fois ;
+  un paragraphe encore faux est retiré, et la page le signale.
+- **Chaque paragraphe montre ses requêtes.** Sous le texte, on peut déplier
+  le SQL exécuté et son résultat, tels qu'ils étaient le jour de la
+  rédaction.
+- **Ce que les requêtes écartent.** Les codes d'urgence vus sur un seul
+  relevé sont surtout des erreurs de décodage : seuls comptent ceux tenus
+  sur deux relevés. Un record de vitesse ou d'altitude doit être tenu sur
+  deux relevés consécutifs et rester dans les limites de l'aviation
+  civile. Un vol complet dont la vitesse moyenne tombe sous 500 km/h cache
+  une escale non vue : il ne compte pas pour le plus long vol.
+- **Coût borné.** La rédaction est confiée à Claude Haiku 5.5 : les faits
+  sont déjà calculés et la vérification garantit les chiffres, donc un
+  modèle plus fort écrirait mieux sans être plus juste. Une édition coûte
+  environ 0,2 centime, contre 5 avec Opus. Une journée déjà publiée n'est
+  jamais réécrite : deux appels par jour au plus, soit moins de 50 centimes
+  par an. Sans la clé, l'étape ne fait rien.
+
+La vérification couvre les chiffres, pas les mots : un nom mal placé ou
+une tournure trop appuyée passeraient. C'est dit sous chaque édition, avec
+le nombre de chiffres vérifiés.
+
+```bash
+skytrace journal                    # la dernière journée refermée, si elle manque
+skytrace journal --rattraper 7      # complète la semaine passée
+skytrace journal --jour 2026-12-04 --forcer
+```
+
 ## Ce qui sort de l'ordinaire
 
 Un classement dit où il y a du trafic ; il ne dit pas où le trafic n'est pas
@@ -615,7 +661,10 @@ Il se déploie donc gratuitement, **sans serveur à administrer** :
   Un conteneur neuf est prêt en quelques secondes, et un visiteur ne lit
   jamais un fichier à moitié publié. Le copilote s'active en ajoutant
   `ANTHROPIC_API_KEY` dans les *Secrets* de l'application (quotas réglables
-  par `SKYTRACE_AGENT_SESSION_LIMIT` et `SKYTRACE_AGENT_DAILY_LIMIT`).
+  par `SKYTRACE_AGENT_SESSION_LIMIT` et `SKYTRACE_AGENT_DAILY_LIMIT`). Le
+  Journal du ciel, lui, est rédigé par la collecte : il lui faut le secret
+  `ANTHROPIC_API_KEY` du dépôt GitHub. La démo ne fait aucun appel pour
+  l'afficher.
 - **Maintien en éveil** : Streamlit endort une application sans visite.
   Les crons de GitHub étant honorés « au mieux », la visite est déclenchée
   toutes les quatre heures par la collecte elle-même, relancée chaque heure
@@ -659,7 +708,7 @@ src/skytrace/         Bibliothèque : config, client API, ingestion, entrepôt
     opensky/            OAuth2, client résilient, schéma Arrow
     ingestion/          Écriture Parquet partitionné (couche bronze)
     warehouse/          Accès DuckDB
-    agent/              Copilote Claude, bac à sable SQL, MCP, évaluations
+    agent/              Copilote Claude, bac à sable SQL, MCP, évaluations, journal
 dbt/skytrace/         Transformations SQL, tests, macros
     models/staging/       Nettoyage et typage
     models/intermediate/  Dédoublonnage, jointure spatiale

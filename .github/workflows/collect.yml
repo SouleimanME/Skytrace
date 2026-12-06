@@ -100,7 +100,8 @@ jobs:
           cache: pip
 
       - name: Installation
-        run: pip install -e ".[transform]"
+        # `agent` : le client Anthropic, pour le Journal du ciel.
+        run: pip install -e ".[transform,agent]"
 
       - name: Verification de l'acces R2
         run: skytrace storage-check
@@ -185,6 +186,24 @@ jobs:
           done
           echo "::error::Trois tentatives de collecte ont echoue."
           exit 1
+
+      - name: Journal du ciel
+        # Une edition par journee UTC refermee, redigee par Claude a partir
+        # de requetes SQL fixes, chaque chiffre verifie avant parution (voir
+        # src/skytrace/agent/journal.py). Une journee deja publiee n'est pas
+        # reecrite : l'appel au modele n'a lieu qu'une fois par jour, deux en
+        # cas de correction, avec Claude Haiku 5.5 (environ 0,2 centime l'edition).
+        # `--rattraper 7` complete la semaine passee si
+        # des editions manquent (premiere mise en service, panne).
+        #
+        # Placee AVANT la publication de l'entrepot de service, pour que
+        # l'edition du jour y figure des cette heure-ci. Et jamais bloquante :
+        # un journal manque n'est pas une collecte ratee. Sans la cle,
+        # la commande ne fait rien et le dit.
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: skytrace journal --rattraper 7
 
       - name: Publication de l'entrepot de service
         # CE QUE LA DEMO PUBLIQUE LIT. Le conteneur gratuit de Streamlit ne

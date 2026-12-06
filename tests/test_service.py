@@ -61,7 +61,9 @@ def test_la_table_detaillee_est_reduite_et_les_agregats_gardent_tout(entrepot, t
     assert positions[0] == 7 == resume["positions_detaillees"]
     assert agregats[0] == 1000
     assert vols[0] == 7, "les vols sont reduits a leurs 7 derniers jours, eux aussi"
-    assert schemas == {"marts"}, "les schemas internes de dbt n'ont rien a faire en ligne"
+    assert schemas == {"marts", "journal"}, (
+        "les schemas internes de dbt n'ont rien a faire en ligne"
+    )
 
 
 def test_publier_puis_telecharger(settings, entrepot, tmp_path):
@@ -124,3 +126,27 @@ def test_un_nom_de_table_inattendu_bloque_la_publication(settings, tmp_path):
 
     with pytest.raises(ValueError, match="inattendu"):
         service.construire(chemin, tmp_path / "s.duckdb")
+
+
+def test_les_editions_du_journal_sont_copiees(entrepot, tmp_path):
+    cible = tmp_path / "service.duckdb"
+    editions = [{"jour": "2026-12-04", "titre": "Un titre avec ' apostrophe"}]
+
+    resume = service.construire(entrepot, cible, jours=7, editions=editions)
+
+    with duckdb.connect(str(cible), read_only=True) as connexion:
+        jour, contenu = connexion.execute("select jour, edition from journal.editions").fetchone()
+    assert str(jour) == "2026-12-04"
+    assert json.loads(contenu)["titre"] == "Un titre avec ' apostrophe"
+    assert resume["editions_journal"] == 1
+
+
+def test_une_archive_illisible_ne_bloque_pas_la_publication(settings, entrepot, monkeypatch):
+    from skytrace.agent import journal
+
+    def panne(_):
+        raise OSError("bucket injoignable")
+
+    monkeypatch.setattr(journal, "lire_editions", panne)
+    manifeste = service.publier(settings, jours=7)
+    assert manifeste["editions_journal"] == 0

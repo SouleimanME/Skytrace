@@ -20,6 +20,7 @@ Lancement : `skytrace dashboard` (ou `streamlit run dashboard/app.py`).
 from __future__ import annotations
 
 import html
+import json
 import math
 import os
 import sys
@@ -62,7 +63,7 @@ for _key in (
     except Exception:  # noqa: BLE001 - pas de fichier secrets en local : sans effet
         break
 
-from skytrace import habitudes, live, routes, vols  # noqa: E402
+from skytrace import edition, habitudes, live, routes, vols  # noqa: E402
 from skytrace.config import get_settings  # noqa: E402
 from skytrace.logging_conf import get_logger  # noqa: E402
 from skytrace.photos import fetch_photo, looks_military  # noqa: E402
@@ -545,6 +546,32 @@ code{ font-family:'JetBrains Mono',monospace; }
 .brief-point .v{ display:block; color:var(--ink); font-stretch:var(--semi); font-weight:600;
   font-size:var(--t-lg); font-variant-numeric:tabular-nums; margin:var(--s-0) 0 var(--s-1); }
 .brief-point dd{ margin:0; color:var(--muted); font-size:var(--t-sm); line-height:1.45; }
+
+/* ------------------------------------------------------------------ */
+/* Journal du ciel : une colonne de lecture, sources repliees dessous   */
+/* ------------------------------------------------------------------ */
+.journal{ max-width:68ch; margin:var(--s-4) 0 var(--s-6); }
+.journal-date{ color:var(--ai); font-size:var(--t-sm); font-weight:600; margin:0 0 var(--s-2); }
+.journal-titre{ font-stretch:var(--semi); font-weight:650; font-size:var(--t-xl);
+  line-height:1.15; letter-spacing:-0.02em; color:var(--ink); margin:0 0 var(--s-3); }
+.journal-chapeau{ color:var(--text); font-size:var(--t-md); line-height:1.5; margin:0 0 var(--s-5); }
+.journal-par{ border-top:1px solid var(--line); padding:var(--s-3) 0 var(--s-2); }
+.journal-inter{ font-stretch:var(--cond); font-weight:600; font-size:var(--t-sm);
+  color:var(--muted); margin:0 0 var(--s-1); padding:0; }
+.journal-par p{ margin:0 0 var(--s-2); line-height:1.55; }
+.journal-sources summary{ cursor:pointer; color:var(--ai); font-size:var(--t-xs);
+  list-style-position:inside; }
+.journal-sources summary:focus-visible{ outline:2px solid var(--ai); outline-offset:2px; }
+.journal-sources .src{ margin:var(--s-2) 0 var(--s-3); }
+.journal-sources .src-titre{ font-size:var(--t-xs); color:var(--muted); margin:0 0 var(--s-1); }
+.journal-sources pre{ font-size:11px; line-height:1.4; max-height:16rem; overflow:auto;
+  background:var(--ai-soft); padding:var(--s-2); margin:0 0 var(--s-2); }
+.src-table{ border-collapse:collapse; font-size:var(--t-xs); font-variant-numeric:tabular-nums; }
+.src-table th, .src-table td{ border:none; border-bottom:1px solid var(--line);
+  padding:2px var(--s-2) 2px 0; text-align:left; vertical-align:top; }
+.src-table th{ color:var(--muted); font-weight:500; }
+.journal-note{ color:var(--dim); font-size:var(--t-xs); line-height:1.45;
+  border-top:1px solid var(--line); padding-top:var(--s-3); margin:var(--s-2) 0 0; }
 
 /* ------------------------------------------------------------------ */
 /* Elements Streamlit                                                  */
@@ -3247,6 +3274,47 @@ def render_liaisons() -> None:
     )
 
 
+#: Editions proposees dans le selecteur : deux mois d'archive.
+JOURNAL_ARCHIVE_MAX = 60
+
+
+def render_journal() -> None:
+    """Le Journal du ciel : une edition par journee, redigee par la collecte.
+
+    Rien n'est redige ici : la page ne fait que lire `journal.editions`,
+    copiee dans l'entrepot de service a chaque publication. Aucune visite
+    ne declenche d'appel au modele.
+    """
+    try:
+        editions = load(
+            "select jour, edition from journal.editions order by jour desc limit ?",
+            (JOURNAL_ARCHIVE_MAX,),
+        )
+    except duckdb.CatalogException:
+        editions = pd.DataFrame()
+    if editions.empty:
+        st.markdown(
+            "<p class='brief-lede'>Le premier numéro paraîtra le lendemain de la première "
+            "journée refermée après la mise en service : la collecte le rédige une fois par "
+            "jour, puis il s'ajoute à l'archive.</p>",
+            unsafe_allow_html=True,
+        )
+        return
+
+    jours = [pd.Timestamp(j).date() for j in editions["jour"]]
+    rang = st.selectbox(
+        "Édition",
+        options=range(len(jours)),
+        format_func=lambda i: edition.jour_lisible(jours[i]).capitalize(),
+        key="journal_edition",
+        help="Une édition par journée UTC, la plus récente en premier.",
+    )
+    st.markdown(
+        edition.edition_html(json.loads(editions["edition"].iloc[rang])),
+        unsafe_allow_html=True,
+    )
+
+
 def render_fleet() -> None:
     """Compagnies, constructeurs, âge des flottes et modèles."""
     st.subheader("Compagnies et flotte")
@@ -4353,14 +4421,17 @@ def _render_body() -> None:
     # donc inchangé, et c'est voulu : les requêtes sont mises en cache, et
     # découvrir un onglet vide le temps qu'il se remplisse serait pire que
     # de tout préparer d'avance.
-    radar, trafic, flotte, analyse, coulisses = st.tabs(
-        ["Radar", "Trafic", "Flotte", "Analyse", "Coulisses"]
+    radar, journal, trafic, flotte, analyse, coulisses = st.tabs(
+        ["Radar", "Journal", "Trafic", "Flotte", "Analyse", "Coulisses"]
     )
 
     # Chaque section est isolee : voir `section()`. Une seule d'entre elles
     # qui echoue ne doit plus emporter la page entiere.
     with radar:
         section("Radar", render_radar)
+
+    with journal:
+        section("Journal du ciel", render_journal)
 
     with trafic:
         for titre, rendu in (

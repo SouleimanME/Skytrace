@@ -14,7 +14,8 @@ copiees telles quelles, a deux exceptions : les tables detaillees
 jours. A elles deux, elles font l'essentiel du volume (37 et 11 millions de
 lignes) alors que la demo n'en lit que la periode recente ; toutes les tables
 agregees, elles, couvrent l'historique entier. Les schemas `staging` et `intermediate`, internes a dbt,
-ne sont pas copies.
+ne sont pas copies. S'y ajoute `journal.editions` : les editions du Journal du
+ciel, dont l'original vit sur le bucket (voir src/skytrace/agent/journal.py).
 
 COMMENT IL EST PUBLIE, POUR QUE LA DEMO NE LISE JAMAIS UN FICHIER A MOITIE
 ECRIT. Le fichier est televerse sous un nom unique, horodate ; le manifeste
@@ -85,8 +86,16 @@ def _identifiant(nom: str) -> str:
 # ---------------------------------------------------------------------------
 # Construction (cote collecteur)
 # ---------------------------------------------------------------------------
-def construire(source: Path, cible: Path, jours: int = JOURS_PAR_DEFAUT) -> dict:
+def construire(
+    source: Path,
+    cible: Path,
+    jours: int = JOURS_PAR_DEFAUT,
+    editions: list[dict] | None = None,
+) -> dict:
     """Ecrit dans `cible` un entrepot de service tire de `source`. Rend un resume.
+
+    `editions` : les editions du Journal du ciel, copiees dans
+    `journal.editions` (une ligne par journee, l'edition en JSON).
 
     `source` n'est ouvert qu'en lecture. Les noms de tables viennent du
     catalogue de DuckDB, pas d'une entree exterieure ; ils sont tout de meme
@@ -131,6 +140,14 @@ def construire(source: Path, cible: Path, jours: int = JOURS_PAR_DEFAUT) -> dict
             f'select count(*), max(snapshot_at) from marts."{TABLE_DETAILLEE}"'  # noqa: S608
         ).fetchone()
         connexion.execute("detach source")
+
+        connexion.execute("create schema journal")
+        connexion.execute("create table journal.editions (jour date primary key, edition varchar)")
+        for edition in editions or []:
+            connexion.execute(
+                "insert or replace into journal.editions values (?, ?)",
+                [edition["jour"], json.dumps(edition, ensure_ascii=False)],
+            )
         connexion.execute("checkpoint")
 
     return {
@@ -138,6 +155,7 @@ def construire(source: Path, cible: Path, jours: int = JOURS_PAR_DEFAUT) -> dict
         "positions_detaillees": int(positions),
         "jours_detail": jours,
         "dernier_releve": dernier.isoformat() if dernier else None,
+        "editions_journal": len(editions or []),
     }
 
 
@@ -177,7 +195,7 @@ def publier(
 
     with tempfile.TemporaryDirectory() as dossier:
         fichier = Path(dossier) / "service.duckdb"
-        resume = construire(source, fichier, jours)
+        resume = construire(source, fichier, jours, _editions(settings))
         manifeste = {
             "cle": cle,
             "sha256": empreinte(fichier),
@@ -205,6 +223,21 @@ def publier(
         jours,
     )
     return manifeste
+
+
+def _editions(settings: Settings) -> list[dict]:
+    """Les editions du Journal du ciel ; aucune si l'archive est illisible.
+
+    Le journal est un supplement : son absence ne doit jamais empecher de
+    publier les donnees.
+    """
+    from skytrace.agent import journal
+
+    try:
+        return journal.lire_editions(settings)
+    except Exception as exc:  # noqa: BLE001 - le journal ne bloque pas la publication
+        logger.warning("Editions du journal illisibles, publiees sans elles : %s", exc)
+        return []
 
 
 def _elaguer(fs: FileSystem, racine: str, *, garder: str) -> None:

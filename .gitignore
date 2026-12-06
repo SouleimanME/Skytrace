@@ -33,6 +33,7 @@ data/warehouse/*
 # depot sans rien apporter. Seule la fiche compte, et elle est reproductible.
 data/models/*
 data/.credit_ledger.json
+data/.live_ledger.json
 !data/raw/.gitkeep
 !data/warehouse/.gitkeep
 

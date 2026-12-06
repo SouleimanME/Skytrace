@@ -46,6 +46,8 @@ is_position_stale.
 sur une periode ou agrege ; prefere les marts agreges (fct_traffic_hourly, \
 fct_airport_activity) quand ils suffisent. Dans la demo en ligne, elle ne garde que les derniers jours : pour l'historique, passe par les marts agreges, qui couvrent tout.
 - "Inhabituel", "anormal", "plus calme que d'habitude" : marts.fct_airport_daily_deviation compare chaque aeroport a la mediane de ses 28 jours precedents (est_inhabituel, ecart_relatif, score_ecart). Rappelle qu'un ecart peut venir de la couverture des recepteurs.
+- "D'habitude a cette heure", "un dimanche a 15 h" : marts.fct_normale_horaire donne, par jour de semaine ISO (1 = lundi) et heure UTC, la mediane sur huit semaines des avions en vol (zone = 'monde') et de la presence autour de chaque aeroport actif (zone = 'aeroport'), avec la plage bas-haut (10e-90e centiles).
+- "Ou va d'habitude tel vol", destination habituelle d'un indicatif : marts.fct_destinations_habituelles (jours d'approche finale par aeroport, part). C'est une habitude observee, pas un plan de vol.
 - Classements : order by ... desc limit 10. Joins sur les cles documentees \
 (aircraft_icao24, airport_id, airline_icao).
 </sql>

@@ -423,3 +423,82 @@ models:
           - accepted_range:
               arguments:
                 min_value: 1
+
+  - name: fct_normale_horaire
+    description: >
+      Ce qui est normal a une heure donnee de la semaine : mediane sur huit
+      semaines des appareils en vol dans le monde, et de la presence autour
+      de chaque aeroport actif, par jour de semaine et heure UTC. Reference
+      du mode direct ("maintenant comparé a d'habitude").
+    columns:
+      - name: zone
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['monde', 'aeroport']
+      - name: airport_id
+        description: Nul pour la zone monde.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_airport')
+                field: airport_id
+      - name: jour_semaine
+        description: Jour ISO, 1 = lundi, 7 = dimanche.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments:
+                min_value: 1
+                max_value: 7
+      - name: heure_utc
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 23
+      - name: normale
+        description: Mediane de la mesure sur les huit dernieres semaines.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments:
+                min_value: 0
+      - name: bas
+        description: 10e centile, bas de la plage habituelle.
+      - name: haut
+        description: 90e centile, haut de la plage habituelle.
+      - name: releves
+        description: Nombre de releves derriere la normale.
+
+  - name: fct_destinations_habituelles
+    description: >
+      Aeroports ou chaque indicatif a ete releve en approche finale (en
+      descente, dans le rayon, sous l'altitude d'approche), en jours
+      distincts. Donne la destination habituelle d'une ligne reguliere sans
+      source exterieure, et sert a reperer les deroutements probables.
+    columns:
+      - name: callsign
+        data_tests:
+          - not_null
+      - name: airport_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_airport')
+                field: airport_id
+      - name: jours
+        description: Jours distincts ou l'indicatif a ete vu en approche de cet aeroport.
+      - name: jours_indicatif
+        description: Somme des jours d'approche de l'indicatif, tous aeroports confondus.
+      - name: part
+        description: jours / jours_indicatif, entre 0 et 1.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 1

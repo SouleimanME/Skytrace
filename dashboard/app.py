@@ -62,7 +62,7 @@ for _key in (
     except Exception:  # noqa: BLE001 - pas de fichier secrets en local : sans effet
         break
 
-from skytrace import routes  # noqa: E402
+from skytrace import habitudes, live, routes  # noqa: E402
 from skytrace.config import get_settings  # noqa: E402
 from skytrace.logging_conf import get_logger  # noqa: E402
 from skytrace.photos import fetch_photo, looks_military  # noqa: E402
@@ -581,6 +581,7 @@ hr{ border:none; height:1px; background:var(--line); margin:var(--s-6) 0; }
 /* Actions secondaires ("Tout afficher", "Nouvelle conversation") : un lien
    d'encre bleue, pas un bouton de plus a cote des filtres. */
 .st-key-filtres_raz .stButton > button, .st-key-copilote_raz .stButton > button,
+[class*="st-key-deroute_"] .stButton > button,
 .st-key-fiche_fermer .stButton > button{
   background:transparent; border:none; padding:0; min-height:0; color:var(--ai);
   font-weight:500; text-decoration:underline; text-underline-offset:3px;
@@ -600,6 +601,24 @@ hr{ border:none; height:1px; background:var(--line); margin:var(--s-6) 0; }
 .itineraire .trajet span{ position:absolute; left:0; top:0; height:2px; background:var(--accent); }
 .itineraire .trajet i{ position:absolute; top:50%; width:9px; height:9px; background:var(--accent);
   transform:translate(-50%,-50%) rotate(45deg); }
+
+/* Comparaison aux habitudes : une phrase, puis une jauge. La plage
+   habituelle en gris, la normale en trait d'encre, la mesure en losange
+   magenta, comme l'avion sur la barre d'itineraire. */
+.habitude-phrase{ font-size:var(--t-md); max-width:70ch; margin:0 0 var(--s-3); }
+.jauge{ position:relative; height:18px; max-width:560px; margin:0 0 var(--s-2);
+  border-bottom:1px solid var(--line-strong); }
+.jauge .plage{ position:absolute; top:5px; height:8px; background:var(--line); }
+.jauge .normale{ position:absolute; top:1px; width:2px; height:16px; background:var(--ink);
+  transform:translateX(-1px); }
+.jauge .mesure{ position:absolute; top:4px; width:10px; height:10px; background:var(--accent);
+  transform:translateX(-50%) rotate(45deg); }
+.habitude-liste{ list-style:none; padding:0; margin:var(--s-2) 0; }
+.habitude-liste li{ padding:var(--s-1) 0; border-bottom:1px solid var(--line); }
+.habitude-liste .lieu{ color:var(--muted); }
+.habitude-liste .plus{ color:var(--accent); }
+.habitude-liste .moins{ color:var(--ai); }
+.deroute{ margin:var(--s-2) 0 0; }
 
 .copilote-quota{ color:var(--muted); font-size:var(--t-sm); margin:0 0 var(--s-5); }
 
@@ -2418,10 +2437,70 @@ def render_snapshot_series() -> None:
     st.divider()
 
 
+#: Les deux sources de la carte. Le reste de la page lit toujours l'entrepot.
+SOURCES_CARTE = {"direct": "En direct", "stocke": "Dernier relevé stocké"}
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _direct(tranche: int) -> tuple[pd.DataFrame | None, live.Direct]:
+    """Lecture en direct, PARTAGEE par tous les visiteurs pendant une tranche.
+
+    `tranche` est le numero de l'intervalle en cours (voir
+    `live.intervalle_s`) : tant qu'il ne change pas, aucune session ne
+    rappelle OpenSky. Un echec est garde de meme, pour ne pas marteler une
+    source en panne. Les positions recoivent constructeur et compagnie de
+    `dim_aircraft`, comme le releve stocke : filtres et fiche fonctionnent
+    a l'identique.
+    """
+    direct = live.lire(SETTINGS)
+    if direct.positions is None:
+        return None, direct
+    aeronefs = load(
+        """
+        select a.aircraft_icao24,
+            coalesce(a.manufacturer_group, 'Inconnu') as manufacturer_group,
+            a.airline_name, a.registration, a.aircraft_type, a.manufacturer,
+            a.model, a.operator, a.built_year, a.airline_country, a.airline_source
+        from marts.dim_aircraft a
+        where a.aircraft_icao24 in (select unnest(?::varchar[]))
+        """,
+        (direct.positions["aircraft_icao24"].tolist(),),
+    )
+    positions = direct.positions.merge(aeronefs, on="aircraft_icao24", how="left")
+    positions["manufacturer_group"] = positions["manufacturer_group"].fillna("Inconnu")
+    return positions, direct
+
+
+def positions_en_direct() -> tuple[pd.DataFrame | None, live.Direct]:
+    import time
+
+    return _direct(int(time.time() // live.intervalle_s(SETTINGS)))
+
+
 def render_radar() -> None:
-    """Carte du dernier relevé, fiche appareil et répartition des phases."""
-    # -- Carte du dernier relevé -------------------------------------------
-    st.subheader("Dernier relevé")
+    """Carte du trafic (en direct ou dernier relevé), fiche appareil, phases."""
+    source = (
+        st.segmented_control(
+            "Source de la carte",
+            options=list(SOURCES_CARTE),
+            format_func=SOURCES_CARTE.get,
+            default="direct",
+            key="source_carte",
+            label_visibility="collapsed",
+        )
+        or "direct"
+    )
+
+    direct_info: live.Direct | None = None
+    latest_all = None
+    if source == "direct":
+        latest_all, direct_info = positions_en_direct()
+        if latest_all is None:
+            st.caption(
+                f"Direct indisponible ({direct_info.erreur}) : la carte montre le "
+                "dernier relevé stocké."
+            )
+    st.subheader("Trafic en direct" if latest_all is not None else "Dernier relevé")
 
     # Jointure avec la dimension aéronef : elle apporte le constructeur et la
     # compagnie, qui servent de dimensions de filtrage sur la carte.
@@ -2430,29 +2509,32 @@ def render_radar() -> None:
     # carte du trafic courant un point vieux de plusieurs heures, c'est
     # affirmer une presence qui n'a pas ete observée. Le compte des positions
     # ecartees est affiche sous la carte plutôt que passe sous silence.
-    latest_all = load(
-        """
-        select
-            p.latitude, p.longitude, p.callsign, p.origin_country, p.heading_deg,
-            p.barometric_altitude_ft, p.ground_speed_kt, p.flight_phase,
-            p.aircraft_icao24, p.snapshot_at, p.emergency_kind,
-            coalesce(a.manufacturer_group, 'Inconnu') as manufacturer_group,
-            a.airline_name, a.registration, a.aircraft_type, a.manufacturer,
-            a.model, a.operator, a.built_year, a.airline_country, a.airline_source
-        from marts.fct_aircraft_positions p
-        left join marts.dim_aircraft a using (aircraft_icao24)
-        where p.snapshot_at = (select max(snapshot_at) from marts.fct_aircraft_positions)
-          and not p.is_position_stale
-        """
-    )
-    ecartees = load(
-        """
-        select count(*) as n
-        from marts.fct_aircraft_positions
-        where snapshot_at = (select max(snapshot_at) from marts.fct_aircraft_positions)
-          and is_position_stale
-        """
-    ).iloc[0]["n"]
+    if latest_all is not None:
+        ecartees = direct_info.ecartees
+    else:
+        latest_all = load(
+            """
+            select
+                p.latitude, p.longitude, p.callsign, p.origin_country, p.heading_deg,
+                p.barometric_altitude_ft, p.ground_speed_kt, p.flight_phase,
+                p.aircraft_icao24, p.snapshot_at, p.emergency_kind,
+                coalesce(a.manufacturer_group, 'Inconnu') as manufacturer_group,
+                a.airline_name, a.registration, a.aircraft_type, a.manufacturer,
+                a.model, a.operator, a.built_year, a.airline_country, a.airline_source
+            from marts.fct_aircraft_positions p
+            left join marts.dim_aircraft a using (aircraft_icao24)
+            where p.snapshot_at = (select max(snapshot_at) from marts.fct_aircraft_positions)
+              and not p.is_position_stale
+            """
+        )
+        ecartees = load(
+            """
+            select count(*) as n
+            from marts.fct_aircraft_positions
+            where snapshot_at = (select max(snapshot_at) from marts.fct_aircraft_positions)
+              and is_position_stale
+            """
+        ).iloc[0]["n"]
     render_filters(latest_all)
     latest = apply_filters(latest_all)
 
@@ -2610,7 +2692,15 @@ def render_radar() -> None:
                 selection_mode="single-object",
                 key=cle_carte,
             )
-            compte = f"{len(plotted):,} aéronefs du dernier relevé. ".replace(",", " ")
+            if direct_info is not None and direct_info.positions is not None:
+                compte = (
+                    f"{len(plotted):,}".replace(",", " ")
+                    + " aéronefs en ce moment, lus chez OpenSky à "
+                    f"{direct_info.lu_le:%H h %M} UTC, mis à jour toutes les "
+                    f"{-(-live.intervalle_s(SETTINGS) // 60)} minutes environ. "
+                )
+            else:
+                compte = f"{len(plotted):,} aéronefs du dernier relevé. ".replace(",", " ")
             if ecartees:
                 compte += (
                     f"{int(ecartees)} position(s) écartée(s), transmises il y a "
@@ -2700,6 +2790,198 @@ def render_radar() -> None:
                 f"{latest['barometric_altitude_ft'].median():,.0f} ft".replace(",", " "),
             )
             st.metric("Vitesse médiane", f"{latest['ground_speed_kt'].median():.0f} kt")
+
+    en_direct = direct_info is not None and direct_info.positions is not None
+    section("Comparé à d'habitude", render_habitudes, latest_all, en_direct)
+
+
+JOURS_SEMAINE = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+
+#: Au-delà, les candidats au déroutement ne sont pas tous recoupés avec leur
+#: itinéraire publié : un appel par candidat, à une source gratuite.
+DEROUTEMENTS_RECOUPES_MAX = 12
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def aeroports_commerciaux() -> pd.DataFrame:
+    """Grands et moyens aéroports : ceux vers lesquels un vol de ligne peut dégager."""
+    return load(
+        """
+        select airport_id, icao_code, iata_code, airport_label, municipality,
+               latitude, longitude
+        from marts.dim_airport
+        where airport_type in ('large_airport', 'medium_airport')
+          and latitude is not null and longitude is not null
+        """
+    )
+
+
+def _nombre(n: float) -> str:
+    return f"{n:,.0f}".replace(",", " ")
+
+
+def _pourcentage(x: float) -> str:
+    # Espaces insecables : "− 22 %" ne doit jamais se couper en fin de ligne.
+    return f"{x:+.0%}".replace("+", "+ ").replace("-", "− ").replace("%", " %")
+
+
+def _barre_plage(comparaison) -> str:
+    """Jauge horizontale : la plage habituelle, la normale, et la mesure."""
+    bas = min(comparaison.bas, comparaison.mesure) * 0.92
+    haut = max(comparaison.haut, comparaison.mesure) * 1.04
+    etendue = max(haut - bas, 1.0)
+
+    def x(v: float) -> float:
+        return round(100 * (v - bas) / etendue, 2)
+
+    return (
+        '<div class="jauge" role="img" aria-label="Mesure comparée à la plage habituelle">'
+        f'<span class="plage" style="left:{x(comparaison.bas)}%;'
+        f'width:{x(comparaison.haut) - x(comparaison.bas)}%"></span>'
+        f'<span class="normale" style="left:{x(comparaison.normale)}%"></span>'
+        f'<span class="mesure" style="left:{x(comparaison.mesure)}%"></span>'
+        "</div>"
+    )
+
+
+def render_habitudes(positions: pd.DataFrame, en_direct: bool) -> None:
+    """Le relevé affiché comparé à ses habitudes : volume, aéroports, déroutements.
+
+    Le nombre d'avions en vol ne dit rien seul : il faut le comparer au même
+    jour de semaine, à la même heure (`fct_normale_horaire`). Et un vol de
+    ligne en approche d'un aéroport qui n'est pas sa destination habituelle
+    (`fct_destinations_habituelles`), confirmé par son itinéraire publié,
+    est probablement dérouté.
+    """
+    import duckdb
+
+    if positions is None or positions.empty:
+        return
+    instant = pd.Timestamp(positions["snapshot_at"].iloc[0])
+    instant = instant.tz_localize("UTC") if instant.tzinfo is None else instant.tz_convert("UTC")
+    jour, heure = instant.isoweekday(), instant.hour
+    try:
+        normales = load(
+            "select * from marts.fct_normale_horaire where jour_semaine = ? and heure_utc = ?",
+            (jour, heure),
+        )
+    except duckdb.CatalogException:
+        st.caption(
+            "La comparaison aux habitudes apparaîtra après la prochaine construction de l'entrepôt."
+        )
+        return
+
+    st.divider()
+    st.subheader("Comparé à d'habitude")
+    quand = "maintenant" if en_direct else "au dernier relevé"
+    moment = f"un {JOURS_SEMAINE[jour - 1]} à {heure} h UTC"
+
+    comparaison = habitudes.comparer_monde(positions, normales)
+    if comparaison is not None and comparaison.ecart is not None:
+        verdict = {
+            "au-dessus": "au-dessus de la plage habituelle",
+            "en dessous": "en dessous de la plage habituelle",
+            "dans la plage": "dans la plage habituelle",
+        }[comparaison.verdict]
+        st.markdown(
+            f'<p class="habitude-phrase"><b>{_nombre(comparaison.mesure)}</b> avions en vol '
+            f"{quand}. {moment[0].upper() + moment[1:]}, il y en a d'habitude "
+            f"<b>{_nombre(comparaison.normale)}</b> ({_pourcentage(comparaison.ecart)}) : "
+            f"{verdict}, qui va de {_nombre(comparaison.bas)} à {_nombre(comparaison.haut)}."
+            "</p>" + _barre_plage(comparaison),
+            unsafe_allow_html=True,
+        )
+        st.caption(
+            f"Normale : médiane des {comparaison.releves} relevés de {moment} sur les huit "
+            "dernières semaines ; plage : du 10e au 90e centile. Une heure de semaine "
+            "comparée à elle-même, car le trafic suit le jour et la nuit des continents."
+        )
+
+    gauche, droite = st.columns(2, gap="large")
+    with gauche:
+        st.markdown("**Aéroports hors de leurs habitudes**")
+        inhabituels = habitudes.aeroports_inhabituels(positions, normales).head(6)
+        if inhabituels.empty:
+            st.caption(f"Aucun aéroport actif ne sort nettement de sa plage {quand}.")
+        else:
+            lignes = []
+            for _, a in inhabituels.iterrows():
+                code = html.escape(str(a["airport_iata_code"] or a["airport_icao_code"]))
+                ville = html.escape(str(a["airport_municipality"] or a["airport_label"] or ""))
+                sens = "plus" if a["ecart"] > 0 else "moins"
+                lignes.append(
+                    f'<li><b>{code}</b> <span class="lieu">{ville}</span> : '
+                    f"{_nombre(a['mesure'])} appareil{'s' if a['mesure'] > 1 else ''}, "
+                    f"d'habitude {_nombre(a['normale'])} "
+                    f'<span class="{sens}">({_pourcentage(a["ecart"])})</span></li>'
+                )
+            st.markdown(
+                f'<ul class="habitude-liste">{"".join(lignes)}</ul>', unsafe_allow_html=True
+            )
+            st.caption(
+                "Appareils au sol ou en approche dans un rayon de 8 km. Une heure isolée est "
+                "bruitée : ne sont listés que les écarts de 40 % au moins, hors de la plage "
+                "habituelle, sur une normale d'au moins cinq appareils."
+            )
+
+    with droite:
+        st.markdown("**Déroutements probables**")
+        render_deroutements(positions, quand)
+
+
+def render_deroutements(positions: pd.DataFrame, quand: str) -> None:
+    aeroports = aeroports_commerciaux()
+    candidats = habitudes.candidats_deroutement(positions, aeroports)
+    indicatifs = candidats["callsign"].str.strip().dropna().unique().tolist()
+    destinations = (
+        load(
+            """
+            select * from marts.fct_destinations_habituelles
+            where callsign in (select unnest(?::varchar[]))
+            """,
+            (indicatifs,),
+        )
+        if indicatifs
+        else pd.DataFrame()
+    )
+    ecarts = habitudes.deroutements_probables(candidats, destinations)
+    par_id = aeroports.set_index("airport_id")
+
+    confirmes = []
+    for _, d in ecarts.head(DEROUTEMENTS_RECOUPES_MAX).iterrows():
+        approche = par_id.loc[d["airport_id"]]
+        trajet = itineraire(d["callsign"])
+        if habitudes.confirme(d, trajet, approche):
+            confirmes.append((d, approche, trajet))
+
+    if not confirmes:
+        st.caption(
+            f"Aucun {quand}. {len(candidats)} vols en approche finale ont été comparés à "
+            f"leurs destinations habituelles ; {len(ecarts)} écart(s), aucun confirmé par "
+            "l'itinéraire publié. Un déroutement est rare : quelques-uns par jour dans le monde."
+        )
+    for d, approche, trajet in confirmes:
+        code = html.escape(str(approche["iata_code"] or approche["icao_code"]))
+        ville = html.escape(str(approche["municipality"] or approche["airport_label"]))
+        st.markdown(
+            f"<p class='deroute'><b>{html.escape(d['callsign'])}</b> en approche de "
+            f"<b>{code}</b> ({ville}), au lieu de {html.escape(trajet.arrivee.code)} "
+            f"({html.escape(trajet.arrivee.ville or trajet.arrivee.nom)}), à "
+            f"{_nombre(d['eloignement_km'])} km. Vu {d['jours']} jours sur "
+            f"{d['jours_indicatif']} en approche de sa destination habituelle.</p>",
+            unsafe_allow_html=True,
+        )
+        st.button(
+            "Voir sur la carte",
+            key=f"deroute_{d['aircraft_icao24']}",
+            type="tertiary",
+            on_click=lambda icao=d["aircraft_icao24"]: st.session_state.update(avion_choisi=icao),
+        )
+    st.caption(
+        "Deux sources doivent s'accorder : l'historique (où cet indicatif atterrit "
+        "d'habitude) et l'itinéraire publié. L'aéroport approché doit aussi se trouver sur "
+        "le chemin. Une approche n'est pas un atterrissage : l'avion peut remettre les gaz."
+    )
 
 
 def render_hourly_trend() -> None:

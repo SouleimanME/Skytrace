@@ -185,6 +185,26 @@ fraîcheur** : vert si le dernier relevé
 date de moins d'un cycle, rouge s'il remonte à plusieurs heures - auquel cas
 le planning Dagster est à l'arrêt et la série temporelle ne se remplit plus.
 
+La carte a **deux sources** : *En direct* (le trafic mondial lu chez OpenSky au moment où
+l'on regarde, une seule lecture partagée par tous les visiteurs toutes les 90 s, sur un
+budget réservé à la moitié du quota du compte, `src/skytrace/live.py`) ou *Dernier relevé
+stocké*. Si le direct est indisponible, elle retombe sur le relevé stocké et le dit. Les
+graphiques du reste de la page lisent toujours l'historique de l'entrepôt.
+
+Sous la carte, **Comparé à d'habitude** situe le relevé affiché par rapport à la même
+heure du même jour de semaine (`fct_normale_horaire`, médiane sur huit semaines, plage du
+10e au 90e centile) : nombre d'avions en vol dans le monde, et aéroports actifs nettement
+hors de leur plage. Il signale aussi les **déroutements probables** : un vol en approche
+finale d'un aéroport qui n'est pas sa destination habituelle (`fct_destinations_habituelles`,
+tirée de l'historique), retenu seulement si l'itinéraire publié va bien vers cette
+destination et si l'aéroport approché est sur le chemin. Essayée sur le trafic réel, la
+règle sans recoupement prenait pour des déroutements les indicatifs régionaux réutilisés
+sur plusieurs étapes ; le recoupement les écarte tous.
+
+Le départ et la destination d'un vol ne sont pas dans le signal ADS-B : ils viennent de
+l'itinéraire publié pour l'indicatif (adsbdb), affiché seulement s'il passe par la
+position observée (`src/skytrace/routes.py`).
+
 Sur la carte, chaque appareil est une silhouette orientée selon son cap réel.
 Le **fond de carte** n'est pas une carte routière : terres, lacs, frontières et
 canevas des méridiens, dessinés par deck.gl à partir de Natural Earth (domaine

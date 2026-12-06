@@ -41,6 +41,7 @@ class IngestedSnapshot:
     region: str
     credits_spent: int
     size_bytes: int = 0
+    credits_remaining: int | None = None
 
     @property
     def path(self) -> Path:
@@ -120,6 +121,7 @@ def ingest_states(
         region=snapshot.region,
         credits_spent=snapshot.credits_spent,
         size_bytes=result.size_bytes,
+        credits_remaining=snapshot.credits_remaining,
     )
 
 

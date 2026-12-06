@@ -58,3 +58,34 @@ class DailyQuota:
         with self._lock:
             self._roll()
             return max(0, self.limit - self._used)
+
+
+class DailySpend:
+    """Ce que la demo a depense aujourd'hui en appels au modele, par usage.
+
+    Meme portee que `DailyQuota` : la memoire du processus, remise a zero
+    chaque jour et a chaque redemarrage. C'est dit tel quel sur la page de
+    sante, qui l'affiche comme « depuis le dernier redemarrage » : un
+    compteur plus durable demanderait a la demo publique d'ecrire sur le
+    lac, et elle n'en a pas besoin pour autre chose.
+    """
+
+    def __init__(self, today: Callable[[], date] = _aujourdhui) -> None:
+        self._today = today
+        self._lock = threading.Lock()
+        self._day = today()
+        self._usages: dict[str, dict[str, float]] = {}
+
+    def add(self, usage: str, cost_usd: float | None) -> None:
+        with self._lock:
+            if (jour := self._today()) != self._day:
+                self._day, self._usages = jour, {}
+            ligne = self._usages.setdefault(usage, {"appels": 0, "cout_usd": 0.0})
+            ligne["appels"] += 1
+            ligne["cout_usd"] += cost_usd or 0.0
+
+    def snapshot(self) -> dict[str, dict[str, float]]:
+        with self._lock:
+            if self._today() != self._day:
+                return {}
+            return {usage: dict(ligne) for usage, ligne in self._usages.items()}

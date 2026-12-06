@@ -557,6 +557,8 @@ code{ font-family:'JetBrains Mono',monospace; }
 .lecture ul{ margin:0; padding-left:1.1em; }
 .lecture li{ margin:0 0 var(--s-1); line-height:1.5; }
 .lecture-note{ color:var(--dim); font-size:var(--t-xs); margin:var(--s-1) 0 0; }
+.sante-ia{ border-left:2px solid var(--ai); padding:var(--s-1) 0 var(--s-1) var(--s-3); margin:var(--s-3) 0 var(--s-1); }
+.sante-ia p{ margin:0 0 var(--s-1); line-height:1.5; max-width:72ch; }
 
 .ecart-meteo{ display:block; margin-top:var(--s-1); color:var(--text); }
 
@@ -3761,6 +3763,219 @@ def render_diurnal_cycle() -> None:
     )
 
 
+#: Fenetre de la page de sante : deux semaines montrent une tendance sans
+#: noyer les incidents d'hier.
+SANTE_JOURS = 14
+INCIDENTS_MAX = 8
+
+
+def _dollars(valeur: float) -> str:
+    """Un petit montant lisible : trois decimales sous le dollar, deux au-dela."""
+    return f"{valeur:.{3 if valeur < 1 else 2}f} $".replace(".", ",")
+
+
+def _categorie_passage(ligne) -> str:
+    if ligne["issue"] != "réussi":
+        return "échec"
+    if (ligne["tests_avert"] or 0) > 0:
+        return "réussi, avec avertissements"
+    return "réussi"
+
+
+def render_pipeline_health() -> None:
+    """Le pipeline juge sur pieces : chaque passage, ses tests, ses credits, son cout.
+
+    Lit `pipeline.passages`, ecrite par la collecte elle-meme a chaque
+    execution (voir src/skytrace/passages.py), et `journal.editions` pour le
+    cout du modele. Les echecs y figurent au meme titre que les reussites :
+    une page de sante qui ne montrerait que le vert ne prouverait rien.
+    """
+    st.subheader("Santé du pipeline")
+    try:
+        passages = load(
+            "select * from pipeline.passages "
+            "where debut > now() - to_days(cast(? as integer)) order by debut",
+            (SANTE_JOURS,),
+        )
+    except duckdb.CatalogException:
+        passages = pd.DataFrame()
+
+    if passages.empty:
+        st.caption(
+            "Chaque exécution de la collecte consigne désormais ce qu'elle a fait : issue, "
+            "durée, tests dbt, crédits OpenSky restants. Les premiers passages apparaîtront "
+            "ici après la prochaine publication de l'entrepôt."
+        )
+    else:
+        _render_passages(passages)
+    _render_cout_ia()
+
+
+def _render_passages(passages: pd.DataFrame) -> None:
+    passages = passages.copy()
+    passages["categorie"] = passages.apply(_categorie_passage, axis=1)
+    semaine = passages[passages["debut"] > passages["debut"].max() - pd.Timedelta(days=7)]
+    reussis = int((semaine["issue"] == "réussi").sum())
+    dernier = passages.iloc[-1]
+    avec_tests = passages.dropna(subset=["tests_ok"])
+    restants = passages["credits_restants"].dropna()
+
+    a, b, c, d = st.columns(4)
+    a.metric(
+        "Passages réussis, 7 j",
+        f"{reussis} / {len(semaine)}",
+        help="Une tentative rejouée par le workflow compte comme un passage.",
+    )
+    a.caption(f"Dernier : {dernier['issue']}, {dernier['debut']:%d/%m à %H:%M} UTC")
+    if avec_tests.empty:
+        b.metric("Tests dbt, dernier build", "n. d.")
+    else:
+        t = avec_tests.iloc[-1]
+        total = int(t["tests_ok"] + t["tests_avert"] + t["tests_echec"] + t["tests_erreur"])
+        b.metric("Tests dbt passés, dernier build", f"{int(t['tests_ok'])} / {total}")
+        b.caption(
+            f"{int(t['modeles_ok'])} modèles construits en {_decimal(t['dbt_duree_s'] / 60)} min"
+            if pd.notna(t["dbt_duree_s"])
+            else f"{int(t['modeles_ok'])} modèles construits"
+        )
+    c.metric(
+        "Crédits OpenSky restants",
+        f"{int(restants.iloc[-1]):,}".replace(",", "\u00a0") if len(restants) else "n. d.",
+        help="Solde annoncé par OpenSky dans sa réponse (en-tête X-Rate-Limit-Remaining).",
+    )
+    c.caption(f"{int(passages['credits_depenses'].fillna(0).sum())} dépensés en {SANTE_JOURS} j")
+    duree = passages.loc[passages["issue"] == "réussi", "duree_s"].median()
+    d.metric(
+        "Durée médiane d'un passage",
+        f"{_decimal(duree / 60)} min" if pd.notna(duree) else "n. d.",
+    )
+    d.caption("collecte, transformation et tests")
+
+    # Un passage par jour et par issue : la tendance se lit d'un coup d'oeil,
+    # et un avertissement dbt qui s'installe se voit avant de devenir un echec.
+    par_jour = (
+        passages.assign(jour=passages["debut"].dt.strftime("%Y-%m-%d"))
+        .groupby(["jour", "categorie"])
+        .size()
+        .rename("passages")
+        .reset_index()
+    )
+    couleurs = {
+        "réussi": TOKENS["ok"],
+        "réussi, avec avertissements": TOKENS["warn"],
+        "échec": TOKENS["err"],
+    }
+    barres = px.bar(
+        par_jour,
+        x="jour",
+        y="passages",
+        color="categorie",
+        color_discrete_map=couleurs,
+        category_orders={"categorie": list(couleurs)},
+        labels={"jour": "Jour (UTC)", "passages": "Passages", "categorie": "Issue"},
+    )
+    style_fig(barres, height=260)
+    barres.update_layout(margin={"l": 8, "r": 8, "t": 18, "b": 6}, legend_title_text="")
+    graphique(barres, "passages_par_jour", "Passages de la collecte par jour et par issue")
+
+    if len(restants) >= 2:
+        solde = passages.dropna(subset=["credits_restants"])
+        courbe = px.line(
+            solde,
+            x="debut",
+            y="credits_restants",
+            labels={"debut": "Passage (UTC)", "credits_restants": "Crédits restants"},
+        )
+        courbe.update_traces(line={"color": TOKENS["accent"], "width": 2})
+        style_fig(courbe, height=220)
+        courbe.update_layout(margin={"l": 8, "r": 8, "t": 18, "b": 6})
+        graphique(courbe, "credits_opensky", "Solde de crédits OpenSky au fil des passages")
+
+    incidents = passages[passages["categorie"] != "réussi"].tail(INCIDENTS_MAX).iloc[::-1]
+    if incidents.empty:
+        st.caption(f"Aucun échec ni avertissement en {SANTE_JOURS} jours.")
+        return
+    tableau = pd.DataFrame(
+        {
+            "Passage (UTC)": incidents["debut"].dt.strftime("%d/%m %H:%M"),
+            "Issue": [
+                ligne["issue"] if ligne["categorie"] == "échec" else ligne["categorie"]
+                for _, ligne in incidents.iterrows()
+            ],
+            # Une valeur absente vaut NaN, qui est VRAI pour `or` : on teste
+            # donc explicitement la presence.
+            "Cause": [
+                next(
+                    (
+                        str(ligne[c])
+                        for c in ("tests_fautifs", "exception")
+                        if pd.notna(ligne[c]) and ligne[c]
+                    ),
+                    "voir l'exécution",
+                )
+                for _, ligne in incidents.iterrows()
+            ],
+            "Exécution": incidents["execution"],
+        }
+    )
+    st.dataframe(
+        tableau,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Exécution": st.column_config.LinkColumn("Exécution", display_text="journal GitHub")
+        },
+    )
+    st.caption(
+        "Les tests en avertissement signalent sans bloquer ; un test en échec arrête la "
+        "publication, et le workflow ne rejoue pas un verdict de qualité."
+    )
+
+
+def _render_cout_ia() -> None:
+    """Ce que coûte le modèle : le journal (archivé) et la démo (en mémoire)."""
+    lignes = []
+    try:
+        editions = load("select edition from journal.editions order by jour desc limit ?", (30,))
+    except duckdb.CatalogException:
+        editions = pd.DataFrame()
+    if not editions.empty:
+        docs = [json.loads(e) for e in editions["edition"]]
+        cout = sum(float(e.get("cout_usd") or 0) for e in docs)
+        verifies = sum(int(e.get("verification", {}).get("chiffres_verifies") or 0) for e in docs)
+        # Les intertitres des paragraphes retires : on en compte le nombre.
+        retires = sum(len(e.get("verification", {}).get("paragraphes_retires") or []) for e in docs)
+        lignes.append(
+            f"<b>Journal du ciel</b> : {len(docs)} édition{'s' if len(docs) > 1 else ''}, "
+            f"{_dollars(cout)} au total. "
+            f"{verifies} chiffres vérifiés contre les tables, {retires} paragraphe"
+            f"{'s' if retires > 1 else ''} retiré{'s' if retires > 1 else ''} faute de preuve."
+        )
+    depenses = copilote.daily_spend().snapshot()
+    noms = {
+        "questions": ("question au copilote", "questions au copilote"),
+        "lectures": ("lecture de graphique", "lectures de graphique"),
+        "briefings": ("briefing", "briefings"),
+    }
+    if depenses:
+        detail = ", ".join(
+            f"{int(v['appels'])} {noms.get(k, (k, k))[int(v['appels']) > 1]} "
+            f"({_dollars(v['cout_usd'])})"
+            for k, v in depenses.items()
+        )
+        lignes.append(f"<b>Aujourd'hui sur la démo</b> : {detail}.")
+    else:
+        lignes.append("<b>Aujourd'hui sur la démo</b> : aucun appel au modèle pour l'instant.")
+    st.markdown(
+        '<div class="sante-ia">' + "".join(f"<p>{ligne}</p>" for ligne in lignes) + "</div>",
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "Le coût de la démo est compté en mémoire depuis le dernier redémarrage de "
+        "l'application ; il est borné par le plafond journalier du copilote."
+    )
+
+
 def render_collection_punctuality() -> None:
     """Ponctualité réelle de la collecte, mesurée et non supposée.
 
@@ -4473,6 +4688,7 @@ def _render_body() -> None:
 
     with coulisses:
         for titre, rendu in (
+            ("Santé du pipeline", render_pipeline_health),
             ("Signal et détresses", render_signal_section),
             ("Ponctualité de la collecte", render_collection_punctuality),
             ("Couverture du réseau", render_coverage),

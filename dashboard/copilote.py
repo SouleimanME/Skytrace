@@ -30,7 +30,12 @@ from skytrace.agent.loop import (
     ToolCall,
     ToolResult,
 )
-from skytrace.agent.quota import DEFAULT_DAILY_LIMIT, DEFAULT_SESSION_LIMIT, DailyQuota
+from skytrace.agent.quota import (
+    DEFAULT_DAILY_LIMIT,
+    DEFAULT_SESSION_LIMIT,
+    DailyQuota,
+    DailySpend,
+)
 from skytrace.agent.tools import Artifact, Toolbox
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -91,6 +96,12 @@ SESSION_LIMIT = _int_env("SKYTRACE_AGENT_SESSION_LIMIT", DEFAULT_SESSION_LIMIT)
 def daily_quota() -> DailyQuota:
     """Un compteur pour tout le processus, donc pour toutes les sessions."""
     return DailyQuota(_int_env("SKYTRACE_AGENT_DAILY_LIMIT", DEFAULT_DAILY_LIMIT))
+
+
+@st.cache_resource(show_spinner=False)
+def daily_spend() -> DailySpend:
+    """Dépense du jour en appels au modèle, partagée par toutes les sessions."""
+    return DailySpend()
 
 
 @st.cache_resource(show_spinner=False)
@@ -363,6 +374,7 @@ def _run_question(question: str, agent: CopilotAgent) -> dict[str, Any]:
                     "cost_usd": evenement.cost_usd,
                     "model": evenement.model,
                 }
+                daily_spend().add("questions", evenement.cost_usd)
                 statut.update(label="Réponse prête", state="complete", expanded=False)
                 zone_texte.markdown(evenement.answer)
             elif isinstance(evenement, Failed):
@@ -480,6 +492,7 @@ def cached_briefing(snapshot_key: str, database: str) -> dict[str, Any]:
 
     _ = snapshot_key
     briefing = write_briefing(collect_facts(Sandbox(Path(database))), client=anthropic_client())
+    daily_spend().add("briefings", briefing.cost_usd)
     return asdict(briefing)
 
 
@@ -566,6 +579,7 @@ def render_lecture(figure: Any, cle: str, titre: str) -> None:
         try:
             with st.spinner("Lecture du graphique"):
                 memoire[identifiant] = expliquer(donnees, client=anthropic_client())
+            daily_spend().add("lectures", memoire[identifiant].get("cout_usd"))
         except Exception:  # noqa: BLE001 - une lecture manquée ne casse pas la page
             ouvertes.discard(identifiant)
             st.caption("Lecture indisponible pour le moment.")

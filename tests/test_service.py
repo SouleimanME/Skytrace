@@ -61,7 +61,7 @@ def test_la_table_detaillee_est_reduite_et_les_agregats_gardent_tout(entrepot, t
     assert positions[0] == 7 == resume["positions_detaillees"]
     assert agregats[0] == 1000
     assert vols[0] == 7, "les vols sont reduits a leurs 7 derniers jours, eux aussi"
-    assert schemas == {"marts", "journal"}, (
+    assert schemas == {"marts", "journal", "pipeline"}, (
         "les schemas internes de dbt n'ont rien a faire en ligne"
     )
 

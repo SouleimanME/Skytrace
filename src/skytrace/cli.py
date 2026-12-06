@@ -69,6 +69,14 @@ def cmd_ingest_states(_: argparse.Namespace) -> int:
         logger.error("%s", exc)
         return CODE_QUOTA_EPUISE
 
+    from skytrace import passages
+
+    if passages.en_cours is not None:
+        passages.en_cours.releve = "écrit"
+        passages.en_cours.avions = result.rows
+        passages.en_cours.credits_depenses += result.credits_spent
+        passages.en_cours.credits_restants = result.credits_remaining
+
     print(
         f"{result.rows} aeronefs | {result.snapshot_at:%Y-%m-%d %H:%M:%S} UTC "
         f"| {result.size_bytes / 1024:.1f} Ko -> {result.path}"
@@ -709,11 +717,52 @@ def cmd_publier_entrepot(args: argparse.Namespace) -> int:
 
 
 def cmd_pipeline(args: argparse.Namespace) -> int:
-    """Enchaine ingestion + transformation : le pipeline complet en une commande."""
+    """Enchaine ingestion + transformation, et consigne le passage quoi qu'il arrive.
+
+    Le passage est consigne meme en cas d'echec ou d'exception : un journal
+    qui ne garde que les reussites ne dirait rien de la tenue du pipeline.
+    La consignation elle-meme ne peut jamais changer le code de sortie.
+    """
+    from skytrace import passages
+
+    passages.en_cours = passage = passages.Passage()
+    code, exception = CODE_ECHEC_PASSAGER, None
+    try:
+        code = _pipeline(args)
+        return code
+    except BaseException as exc:
+        exception = exc
+        raise
+    finally:
+        passages.en_cours = None
+        _consigner_passage(passage, code, exception)
+
+
+def _consigner_passage(passage, code: int, exception: BaseException | None) -> None:
+    from skytrace import passages
+
+    settings = get_settings()
+    try:
+        doc = passages.document(
+            passage,
+            code,
+            dbt=passages.resume_dbt(settings.dbt_project_dir / "target" / "run_results.json"),
+            exception=exception,
+        )
+        logger.info("Passage consigne -> %s", passages.consigner(settings, doc))
+    except Exception as exc:  # noqa: BLE001 - le journal ne casse jamais la collecte
+        logger.warning("Passage non consigne : %s", exc)
+
+
+def _pipeline(args: argparse.Namespace) -> int:
+    from skytrace import passages
+
     if _releve_recent(args):
         logger.info(
             "Releve de moins de %d min deja ecrit : collecte sautee.", args.sauter_si_recent
         )
+        if passages.en_cours is not None:
+            passages.en_cours.releve = "sauté"
     elif (code := cmd_ingest_states(args)) != 0:
         return code
 

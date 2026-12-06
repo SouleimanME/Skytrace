@@ -571,6 +571,24 @@ La section *Ce qui sort de l'ordinaire* donne la phrase météo de chaque
 Un onglet **Coulisses** rassemble ce qu'un tableau de bord montre rarement :
 ce qu'il vaut lui-même.
 
+- **Santé du pipeline, passage par passage.** Chaque exécution de
+  `skytrace pipeline` consigne ce qu'elle a fait, qu'elle réussisse ou non,
+  dans `pipeline/passages/AAAA-MM-JJ.json` sur le lac :
+  - son issue (réussite, échec passager, quota épuisé, verdict de qualité) et sa durée ;
+  - le relevé écrit et son nombre d'avions ;
+  - le compte rendu de dbt (modèles construits, tests passés, en
+    avertissement ou en échec, et leur nom) ;
+  - le solde de crédits que renvoie OpenSky lui-même, et non un compteur local
+    qui repart de zéro sur chaque runner.
+
+  L'onglet en tire les passages réussis sur sept jours, l'issue des passages
+  jour par jour, le solde de crédits et les derniers incidents, chacun avec
+  un lien vers son exécution GitHub. S'y ajoute le coût du modèle : celui du
+  Journal du ciel, archivé avec chaque édition, et celui de la démo du jour.
+  Aucun message d'erreur n'est gardé, seulement le type d'exception, car un
+  message peut contenir une adresse ou un secret. Un passage tué de
+  l'extérieur ne consigne rien : il se voit comme un trou dans la
+  ponctualité.
 - **Ponctualité réelle de la collecte.** Le cron est déclaré une fois par
   heure. Il l'était toutes les 30 minutes, mais sur 48 exécutions quotidiennes
   demandées GitHub n'en honorait qu'une quinzaine, pour un écart médian de

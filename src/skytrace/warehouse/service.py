@@ -15,7 +15,9 @@ jours. A elles deux, elles font l'essentiel du volume (37 et 11 millions de
 lignes) alors que la demo n'en lit que la periode recente ; toutes les tables
 agregees, elles, couvrent l'historique entier. Les schemas `staging` et `intermediate`, internes a dbt,
 ne sont pas copies. S'y ajoute `journal.editions` : les editions du Journal du
-ciel, dont l'original vit sur le bucket (voir src/skytrace/agent/journal.py).
+ciel, dont l'original vit sur le bucket (voir src/skytrace/agent/journal.py),
+et `pipeline.passages` : les derniers passages de la collecte, une ligne par
+execution (voir src/skytrace/passages.py).
 
 COMMENT IL EST PUBLIE, POUR QUE LA DEMO NE LISE JAMAIS UN FICHIER A MOITIE
 ECRIT. Le fichier est televerse sous un nom unique, horodate ; le manifeste
@@ -91,11 +93,13 @@ def construire(
     cible: Path,
     jours: int = JOURS_PAR_DEFAUT,
     editions: list[dict] | None = None,
+    passages: list[dict] | None = None,
 ) -> dict:
     """Ecrit dans `cible` un entrepot de service tire de `source`. Rend un resume.
 
     `editions` : les editions du Journal du ciel, copiees dans
     `journal.editions` (une ligne par journee, l'edition en JSON).
+    `passages` : les passages de la collecte, mis a plat dans `pipeline.passages`.
 
     `source` n'est ouvert qu'en lecture. Les noms de tables viennent du
     catalogue de DuckDB, pas d'une entree exterieure ; ils sont tout de meme
@@ -148,6 +152,21 @@ def construire(
                 "insert or replace into journal.editions values (?, ?)",
                 [edition["jour"], json.dumps(edition, ensure_ascii=False)],
             )
+        from skytrace import passages as journal_des_passages
+
+        colonnes = ", ".join(f"{nom} {genre}" for nom, genre in journal_des_passages.COLONNES)
+        connexion.execute("create schema pipeline")
+        connexion.execute(f"create table pipeline.passages ({colonnes})")
+        lignes = [
+            ligne
+            for passage in passages or []
+            if (ligne := journal_des_passages.ligne(passage)) is not None
+        ]
+        if lignes:
+            # Seuls des `?` sont assembles : les valeurs passent en parametres.
+            marques = ", ".join("?" for _ in journal_des_passages.COLONNES)
+            requete = f"insert into pipeline.passages values ({marques})"  # noqa: S608
+            connexion.executemany(requete, lignes)
         connexion.execute("checkpoint")
 
     return {
@@ -156,6 +175,7 @@ def construire(
         "jours_detail": jours,
         "dernier_releve": dernier.isoformat() if dernier else None,
         "editions_journal": len(editions or []),
+        "passages": len(lignes),
     }
 
 
@@ -195,7 +215,7 @@ def publier(
 
     with tempfile.TemporaryDirectory() as dossier:
         fichier = Path(dossier) / "service.duckdb"
-        resume = construire(source, fichier, jours, _editions(settings))
+        resume = construire(source, fichier, jours, _editions(settings), _passages(settings))
         manifeste = {
             "cle": cle,
             "sha256": empreinte(fichier),
@@ -237,6 +257,17 @@ def _editions(settings: Settings) -> list[dict]:
         return journal.lire_editions(settings)
     except Exception as exc:  # noqa: BLE001 - le journal ne bloque pas la publication
         logger.warning("Editions du journal illisibles, publiees sans elles : %s", exc)
+        return []
+
+
+def _passages(settings: Settings) -> list[dict]:
+    """Les derniers passages de la collecte ; aucun si le journal est illisible."""
+    from skytrace import passages
+
+    try:
+        return passages.lire(settings)
+    except Exception as exc:  # noqa: BLE001 - le journal ne bloque pas la publication
+        logger.warning("Passages illisibles, publies sans eux : %s", exc)
         return []
 
 

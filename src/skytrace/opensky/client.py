@@ -45,6 +45,8 @@ class StatesSnapshot:
     region: str
     vectors: list[list[Any]]
     credits_spent: int
+    #: Solde annoncé par OpenSky (`X-Rate-Limit-Remaining`), s'il l'a donné.
+    credits_remaining: int | None = None
 
     @property
     def snapshot_at(self) -> datetime:
@@ -141,6 +143,7 @@ class OpenSkyClient:
             settings.opensky_client_secret,
             timeout=settings.request_timeout,
         )
+        self.credits_remaining: int | None = None
         self._ledger = ledger or CreditLedger(
             settings.resolved_data_dir / ".credit_ledger.json",
             settings.resolved_credit_budget,
@@ -214,6 +217,7 @@ class OpenSkyClient:
             region=bbox.name,
             vectors=vectors,
             credits_spent=cost,
+            credits_remaining=self.credits_remaining,
         )
 
     @property
@@ -246,6 +250,13 @@ class OpenSkyClient:
                 raise RetryableHTTPError(f"HTTP {response.status_code} sur {path}")
 
             response.raise_for_status()
+            # LE SOLDE DIT PAR LA SOURCE. Le compteur local (`CreditLedger`)
+            # vit sur un runner ephemere et repart de zero a chaque passage :
+            # il borne une execution, il ne connait pas la journee. OpenSky,
+            # lui, renvoie ce qui reste reellement sur le compte.
+            restant = response.headers.get("X-Rate-Limit-Remaining", "")
+            if restant.isdigit():
+                self.credits_remaining = int(restant)
             return response.json()
 
         return _call()

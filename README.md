@@ -296,7 +296,7 @@ descriptive, et l'hypothèse naïve est explicitement rejetée par les données.
 ### Ce que vaut ce chiffre
 
 Un coefficient publié nu ne dit pas s'il est distinguable du hasard. Deux
-précautions, imposées par la structure du panel (825 heures-aéroport, mais
+précautions, imposées par la structure du panel (3 309 heures-aéroport, mais
 seulement **14 aéroports**) :
 
 - **L'intervalle de confiance est calculé par bootstrap sur les grappes** : on
@@ -304,21 +304,25 @@ seulement **14 aéroports**) :
   au même aéroport partagent la météo, le trafic de fond et la circulation
   alentour ; les traiter comme des témoignages indépendants donnerait un
   intervalle faussement étroit.
-- **Le test est une permutation à l'intérieur de chaque aéroport.** Cela
-  conserve la structure - chaque aéroport garde ses heures et ses niveaux - et
-  ne détruit que l'appariement heure par heure, c'est-à-dire exactement ce que
-  l'hypothèse nulle affirme inexistant.
+- **Le test raisonne lui aussi par aéroport.** Chaque aéroport apporte sa
+  part de la covariance intra ; sans lien réel, elle serait aussi souvent
+  positive que négative. On inverse le signe de chaque part pour les
+  2^14 = 16 384 combinaisons : la p-valeur est exacte, sans tirage.
 
-Résultat : **r = −0,149, IC 95 % [−0,200 ; −0,077], p ≈ 0,001**. L'intervalle
-exclut zéro : l'inversion de signe n'est pas un accident d'échantillonnage.
+Résultat au 7 décembre 2026 : **r = −0,059, IC 95 % [−0,119 ; +0,011],
+p = 0,12**. L'intervalle contient zéro et le test le confirme : à ce stade,
+l'effet intra-aéroport n'est pas distinguable du hasard. Il varie d'ailleurs
+beaucoup d'un aéroport à l'autre, de −0,26 à Nice à +0,19 à Roissy.
 
-Une nuance contre-intuitive, vérifiée en la mesurant plutôt qu'en la
-supposant. On lit souvent que le bootstrap par grappes élargit toujours
-l'intervalle. C'est faux : cela dépend de l'homogénéité de l'effet entre
-groupes. Ici l'effet intra est négatif dans 10 aéroports sur 14, avec un
-écart-type de 0,175 seulement, donc l'intervalle par grappes se révèle
-**plus étroit** que le naïf. Sur un panel où les groupes divergeraient, il
-serait bien plus large. Les deux cas sont couverts par un test.
+**Une erreur corrigée, gardée ici parce qu'elle est instructive.** Le test
+publié d'abord permutait le NO2 heure par heure à l'intérieur de chaque
+aéroport. Il affichait p = 0,002 à côté d'un intervalle qui contenait zéro.
+Les deux ne pouvaient pas avoir raison ensemble. Le NO2 d'une heure ressemble
+à celui de la suivante (autocorrélation de 0,89 à un pas) : en mélangeant
+les heures, l'ancien test croyait disposer de 3 309 témoins indépendants.
+Sur des séries simulées sans aucun lien mais aussi autocorrélées, il
+concluait à tort dans 65 % des cas ; le test par aéroport, dans 8 %.
+`tests/test_stats.py` rejoue cette simulation à chaque exécution.
 
 **Limite assumée** : 14 grappes, c'est peu, et un intervalle calculé sur si
 peu de groupes est lui-même incertain. C'est mieux qu'un chiffre nu, ce n'est

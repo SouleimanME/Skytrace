@@ -3789,8 +3789,9 @@ def render_uncertainty() -> None:
     Un coefficient publie nu ne dit pas s'il est distinguable du hasard.
     Deux precautions sont imposees par la structure du panel : les heures
     d'un meme aeroport ne sont pas independantes, et il n'y a qu'une
-    quinzaine d'aeroports. On reechantillonne donc les AEROPORTS, et on teste
-    en permutant le polluant a l'interieur de chacun.
+    quinzaine d'aeroports. L'intervalle et le test raisonnent donc tous deux
+    par AEROPORT : l'un les reechantillonne, l'autre inverse le signe de
+    leur contribution.
     """
     mesure = air_quality_uncertainty()
     if mesure is None:
@@ -3809,25 +3810,37 @@ def render_uncertainty() -> None:
         ),
     )
     milieu.metric(
-        "p (permutation)",
+        "p (par aéroport)",
         f"{mesure['p']:.3f}" if mesure["p"] >= 0.001 else "< 0,001",
         help=(
-            "Le NO2 est permuté À L'INTÉRIEUR de chaque aéroport, ce qui "
-            "conserve la structure et ne détruit que l'appariement heure par "
-            "heure. Proportion des tirages où le hasard fait au moins aussi "
-            "bien que la donnée réelle."
+            "Chaque aéroport apporte sa part du lien. Sans lien réel, cette "
+            "part serait aussi souvent positive que négative : on inverse son "
+            "signe pour toutes les combinaisons d'aéroports, et on compte "
+            "celles qui font au moins aussi fort que la donnée réelle. Les "
+            "heures d'un même aéroport ne comptent pas comme des témoins "
+            "indépendants : le NO2 d'une heure ressemble trop à celui de la "
+            "suivante."
         ),
     )
     droite.metric("Grappes", int(mesure["grappes"]))
 
-    verdict = (
-        "L'intervalle **exclut zéro** et la permutation ne reproduit "
-        "quasiment jamais un lien aussi marqué : l'inversion de signe n'est "
-        "pas un accident d'échantillonnage."
-        if mesure["exclut_zero"] and mesure["p"] < 0.05
-        else "L'intervalle **contient zéro** : à ce stade de la collecte, on "
-        "ne peut pas distinguer ce lien du hasard."
-    )
+    significatif = mesure["p"] < 0.05
+    if mesure["exclut_zero"] and significatif:
+        verdict = (
+            "L'intervalle **exclut zéro** et le hasard reproduit rarement un "
+            "lien aussi marqué : l'inversion de signe n'est pas un accident "
+            "d'échantillonnage."
+        )
+    elif not mesure["exclut_zero"] and not significatif:
+        verdict = (
+            "L'intervalle **contient zéro** et le test le confirme : à ce stade "
+            "de la collecte, on ne peut pas distinguer ce lien du hasard."
+        )
+    else:
+        verdict = (
+            "**Résultat à la limite** : l'intervalle et le test ne tranchent pas "
+            "dans le même sens. On ne conclut pas."
+        )
     st.caption(
         f"{verdict} Sur {int(mesure['observations'])} heures-aéroport réparties "
         f"en {int(mesure['grappes'])} aéroports. **La limite à garder en tête** : "

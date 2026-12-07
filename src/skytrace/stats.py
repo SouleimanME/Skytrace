@@ -21,10 +21,19 @@ lignes : c'est le bootstrap par grappes.
 obtenu est lui-meme incertain. Ce n'est pas une raison de ne pas le calculer,
 c'en est une de le dire.
 
-Pour le test, on permute le polluant A L'INTERIEUR de chaque aeroport. Cela
-conserve la structure - chaque aeroport garde ses heures et ses niveaux - et
-ne detruit que l'appariement heure par heure, c'est-a-dire exactement ce que
-l'hypothese nulle affirme inexistant.
+**Le test raisonne aussi par aeroport.** Chaque aeroport apporte sa part
+de la covariance intra ; sous l'hypothese nulle, cette part est aussi
+probablement positive que negative. On inverse donc le signe de la part de
+chaque aeroport, pour les 2^G combinaisons quand G est petit (test exact),
+et on regarde combien font au moins aussi fort que la donnee reelle.
+
+Le test d'avant permutait le polluant heure par heure a l'interieur de
+chaque aeroport. Il supposait les heures interchangeables, ce qu'elles ne
+sont pas : le NO2 d'une heure ressemble a celui de la suivante
+(autocorrelation de 0,89 a un pas sur le panel de decembre 2026). Il voyait
+3 309 temoins independants la ou il n'y en a guere plus que 14, et rendait
+p = 0,002 avec un intervalle qui contenait zero. Le test par aeroport rend
+p = 0,12 sur la meme donnee : les deux chiffres disent enfin la meme chose.
 """
 
 from __future__ import annotations
@@ -37,6 +46,10 @@ import pandas as pd
 #: Assez d'iterations pour que le troisieme chiffre ne bouge plus d'un tirage
 #: a l'autre, assez peu pour rester instantane sur un panel de cette taille.
 DEFAULT_ITERATIONS = 2000
+
+#: Jusqu'a ce nombre d'aeroports, le test enumere les 2^G inversions de
+#: signe : p exacte, sans tirage. 2^16 = 65 536 produits scalaires, instantane.
+MAX_GRAPPES_EXACT = 16
 
 
 @dataclass(frozen=True)
@@ -93,6 +106,36 @@ def within_correlation(frame: pd.DataFrame, x: str, y: str, cluster: str) -> flo
     )
 
 
+def _p_inversions(
+    x_centre: np.ndarray,
+    y_centre: np.ndarray,
+    codes: np.ndarray,
+    n_groupes: int,
+    iterations: int,
+    generateur: np.random.Generator,
+) -> float:
+    """p-valeur bilaterale du test par inversion de signe des grappes.
+
+    Les deux variables etant centrees par groupe, la correlation intra vaut
+    somme(parts) / constante, ou `parts[g]` est la covariance du groupe g.
+    Inverser le signe de y dans un groupe inverse sa part sans changer les
+    ecarts-types : la loi nulle est celle de somme(s_g * parts[g]), s_g = +-1.
+    """
+    parts = np.bincount(codes, weights=x_centre * y_centre, minlength=n_groupes)
+    observe = abs(parts.sum())
+    # Tolerance relative : la combinaison observee doit compter comme au
+    # moins aussi extreme qu'elle-meme malgre l'arrondi flottant.
+    seuil = observe * (1 - 1e-12)
+    if n_groupes <= MAX_GRAPPES_EXACT:
+        signes = 1 - 2 * ((np.arange(2**n_groupes)[:, None] >> np.arange(n_groupes)) & 1)
+        return float(np.mean(np.abs(signes @ parts) >= seuil))
+    signes = generateur.choice([-1.0, 1.0], size=(iterations, n_groupes))
+    extremes = int(np.sum(np.abs(signes @ parts) >= seuil))
+    # Correction de continuite : une p-valeur issue d'un tirage fini ne vaut
+    # jamais exactement zero, et l'ecrire ainsi surinterpreterait le resultat.
+    return (extremes + 1) / (iterations + 1)
+
+
 def estimate(
     frame: pd.DataFrame,
     x: str,
@@ -106,8 +149,8 @@ def estimate(
     """Correlation intra-groupe, intervalle par grappes et p-valeur.
 
     L'intervalle vient d'un bootstrap ou l'on tire des AEROPORTS avec remise,
-    pas des lignes. La p-valeur vient d'une permutation du polluant a
-    l'interieur de chaque aeroport.
+    pas des lignes. La p-valeur vient d'inversions de signe de la part de
+    chaque AEROPORT dans la covariance : meme unite que l'intervalle.
 
     La graine est fixee : deux executions sur la meme donnee doivent donner le
     meme intervalle, sinon le chiffre publie depend du moment ou on l'a
@@ -143,24 +186,15 @@ def estimate(
         else (float("nan"), float("nan"))
     )
 
-    # -- test : on brouille l'appariement, on garde la structure ------------
+    # -- test : on inverse le signe de chaque aeroport -----------------------
     codes, uniques = pd.factorize(propre[cluster])
-    valeurs_x = propre[x].to_numpy(float)
-    valeurs_y = propre[y].to_numpy(float)
-    x_centre = _demean(valeurs_x, codes, len(uniques))
-    index_par_groupe = [np.flatnonzero(codes == g) for g in range(len(uniques))]
-
-    au_moins_aussi_extreme = 0
-    for _ in range(iterations):
-        melange = valeurs_y.copy()
-        for positions in index_par_groupe:
-            melange[positions] = generateur.permutation(melange[positions])
-        nul = _correlation(x_centre, _demean(melange, codes, len(uniques)))
-        if np.isfinite(nul) and abs(nul) >= abs(observe):
-            au_moins_aussi_extreme += 1
-
-    # Correction de continuite : une p-valeur issue d'un tirage fini ne vaut
-    # jamais exactement zero, et l'ecrire ainsi surinterpreterait le resultat.
-    p_value = (au_moins_aussi_extreme + 1) / (iterations + 1)
+    p_value = _p_inversions(
+        _demean(propre[x].to_numpy(float), codes, len(uniques)),
+        _demean(propre[y].to_numpy(float), codes, len(uniques)),
+        codes,
+        len(uniques),
+        iterations,
+        generateur,
+    )
 
     return Estimate(observe, low, high, p_value, len(uniques), len(propre))

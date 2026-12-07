@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from skytrace.stats import estimate, within_correlation
+from skytrace.stats import _demean, _p_inversions, estimate, within_correlation
 
 RAPIDE = {"iterations": 300}
 
@@ -190,3 +190,75 @@ def test_un_intervalle_plus_exigeant_est_plus_large(niveau):
     res = estimate(panel, "x", "y", "groupe", level=niveau, **RAPIDE)
     reference = estimate(panel, "x", "y", "groupe", level=0.50, **RAPIDE)
     assert (res.high - res.low) >= (reference.high - reference.low)
+
+
+def panel_autocorrele(graine: int, n_groupes: int = 14, heures: int = 240) -> pd.DataFrame:
+    """Deux series SANS LIEN, mais chacune tres autocorrelee, comme le NO2.
+
+    Phi = 0,9 a un pas : l'heure suivante ressemble a la precedente. C'est la
+    structure qui trompait l'ancien test, celui qui permutait heure par heure.
+    """
+    generateur = np.random.default_rng(graine)
+    lignes = []
+    for g in range(n_groupes):
+        x, y = np.zeros(heures), np.zeros(heures)
+        for t in range(1, heures):
+            x[t] = 0.9 * x[t - 1] + generateur.normal()
+            y[t] = 0.9 * y[t - 1] + generateur.normal()
+        lignes.append(pd.DataFrame({"groupe": f"G{g}", "x": x + g, "y": y}))
+    return pd.concat(lignes, ignore_index=True)
+
+
+def _p_permutation_horaire(panel: pd.DataFrame, generateur, iterations: int = 200) -> float:
+    """L'ancien test, garde ici pour montrer pourquoi il a ete remplace."""
+    codes, uniques = pd.factorize(panel["groupe"])
+    x = _demean(panel["x"].to_numpy(float), codes, len(uniques))
+    y = panel["y"].to_numpy(float)
+    observe = abs(np.sum(x * _demean(y, codes, len(uniques))))
+    index = [np.flatnonzero(codes == g) for g in range(len(uniques))]
+    extremes = 0
+    for _ in range(iterations):
+        m = y.copy()
+        for ii in index:
+            m[ii] = generateur.permutation(m[ii])
+        extremes += abs(np.sum(x * _demean(m, codes, len(uniques)))) >= observe
+    return (extremes + 1) / (iterations + 1)
+
+
+def _p_par_grappes(panel: pd.DataFrame) -> float:
+    codes, uniques = pd.factorize(panel["groupe"])
+    return _p_inversions(
+        _demean(panel["x"].to_numpy(float), codes, len(uniques)),
+        _demean(panel["y"].to_numpy(float), codes, len(uniques)),
+        codes,
+        len(uniques),
+        0,
+        np.random.default_rng(0),
+    )
+
+
+def test_l_autocorrelation_ne_fabrique_pas_de_lien():
+    """Sans aucun lien, le test ne doit conclure qu'environ une fois sur vingt.
+
+    L'ancien test, qui supposait les heures interchangeables, concluait a un
+    lien bien plus souvent : c'est ce qui affichait p < 0,001 sur la page
+    Analyse a cote d'un intervalle qui contenait zero.
+    """
+    generateur = np.random.default_rng(99)
+    panels = [panel_autocorrele(graine) for graine in range(60)]
+    faux_positifs = np.mean([_p_par_grappes(p) < 0.05 for p in panels])
+    faux_positifs_ancien = np.mean([_p_permutation_horaire(p, generateur) < 0.05 for p in panels])
+    assert faux_positifs <= 0.12
+    assert faux_positifs_ancien >= 0.25
+
+
+def test_p_exacte_sur_peu_de_grappes():
+    """Douze grappes : p est un multiple de 1/2^12, sans tirage."""
+    res = estimate(panel_bruit(), "x", "y", "groupe", **RAPIDE)
+    assert (res.p_value * 2**12) == pytest.approx(round(res.p_value * 2**12))
+
+
+def test_au_dela_de_seize_grappes_le_test_tire_au_hasard():
+    res = estimate(panel_simpson(n_groupes=20, par_groupe=10), "x", "y", "groupe", **RAPIDE)
+    assert res.p_value == pytest.approx(1 / (RAPIDE["iterations"] + 1))
+    assert res.excludes_zero

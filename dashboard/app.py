@@ -38,6 +38,15 @@ from pydeck.types import String as PdkString
 # Permet un lancement direct par Streamlit, qui ne connaît pas `src/`.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+# Une poussee met le depot a jour sans redemarrer le processus, et Streamlit
+# ne recharge pas `src/` : sans ce controle, du code neuf du tableau de bord
+# appelait un `skytrace` reste en memoire dans sa version precedente.
+import fraicheur  # noqa: E402
+
+fraicheur.rafraichir(
+    Path(__file__).resolve().parents[1] / "src" / "skytrace", voisins=("copilote", "donnees")
+)
+
 # Streamlit Community Cloud fournit les secrets via st.secrets (TOML), pas via
 # l'environnement. On les recopie dans os.environ AVANT get_settings() pour que
 # la configuration (région, R2...) les prenne en compte.

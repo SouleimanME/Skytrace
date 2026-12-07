@@ -446,6 +446,8 @@ h3{ font-size:var(--t-md) !important; font-weight:600; line-height:1.3;
 code{ font-family:'JetBrains Mono',monospace; }
 /* La console SQL des donnees ouvertes : du code, donc la meme fonte. */
 .st-key-ouvert_sql textarea{ font-family:'JetBrains Mono',monospace; font-size:var(--t-sm); }
+/* Un st.html qui ne porte qu'un script ne prend pas de place dans la pile. */
+[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > script:only-child){ display:none; }
 
 /* ------------------------------------------------------------------ */
 /* En-tete du projet                                                   */
@@ -948,6 +950,49 @@ FOND_URL = "app/static/carte"
 #: Zoom maximal : au-dela, le trait au 1:50 000 000 de Natural Earth devient
 #: grossier. Le zoom 7 montre deja une region et ses aeroports.
 FOND_ZOOM_MAX = 7
+
+#: Largeur maximale de la carte sur un écran de bureau, en pixels : la
+#: colonne de gauche d'un conteneur plafonné à 1 280 px. Sert au cadrage.
+CARTE_LARGEUR_MAX_PX = 860
+
+
+def longitude_cadree(
+    longitude: float, zoom: float, largeur_px: float = CARTE_LARGEUR_MAX_PX
+) -> float:
+    """Centre la carte de sorte que le planisphère en couvre toute la largeur.
+
+    deck.gl ne dessine qu'UN exemplaire du monde, et Streamlit ne laisse pas
+    choisir la vue (`repeat`) : il impose la sienne. Centrée sur la médiane
+    des avions, vers l'Atlantique, la carte s'arrêtait à l'antiméridien et
+    laissait un pan vide à l'ouest de l'Alaska. On décale donc le centre
+    juste assez pour que les bords tombent sur ±180°.
+    """
+    demi = (largeur_px / 2) / (512 * 2**zoom) * 360
+    if demi >= 180:
+        return 0.0
+    return min(max(longitude, -180 + demi), 180 - demi)
+
+
+#: La molette au-dessus de la carte fait défiler la page ; Ctrl + molette zoome.
+#:
+#: deck.gl capturait la molette pour zoomer : en descendant la page, dès
+#: que le pointeur passait sur la carte, on restait bloqué à zoomer. La vue
+#: pydeck ne peut pas couper ce réglage, Streamlit impose `controller: true`.
+#: Ce script, posé une fois, arrête l'évènement avant deck.gl sans annuler
+#: le défilement. Code fixe, aucune donnée de visiteur n'y entre.
+MOLETTE_JS = """
+<script>
+(() => {
+  if (window.__skytraceMolette) return;
+  window.__skytraceMolette = true;
+  window.addEventListener("wheel", (e) => {
+    if (e.ctrlKey || e.metaKey) return;
+    const carte = e.target.closest && e.target.closest('[data-testid="stDeckGlJsonChart"]');
+    if (carte) e.stopPropagation();
+  }, { capture: true });
+})();
+</script>
+"""
 
 
 def _rgb(teinte: str) -> list[int]:
@@ -2561,8 +2606,6 @@ def render_snapshot_series() -> None:
             "pipeline : la granularité réelle de la collecte."
         )
 
-    st.divider()
-
 
 #: Les deux sources de la carte. Le reste de la page lit toujours l'entrepot.
 SOURCES_CARTE = {"direct": "En direct", "stocke": "Dernier relevé stocké"}
@@ -2780,7 +2823,9 @@ def render_radar() -> None:
                     **cadrage_selection(avion, trajet, coherent, zoom_floor)
                     or {
                         "latitude": float(plotted["latitude"].median()),
-                        "longitude": float(plotted["longitude"].median()),
+                        "longitude": longitude_cadree(
+                            float(plotted["longitude"].median()), min(zoom, FOND_ZOOM_MAX)
+                        ),
                         "zoom": min(zoom, FOND_ZOOM_MAX),
                     },
                     max_zoom=FOND_ZOOM_MAX,
@@ -2812,6 +2857,7 @@ def render_radar() -> None:
             # rayon est donc nettement plus large sur écran tactile.
             deck.picking_radius = 24 if handheld else 14
 
+            st.html(MOLETTE_JS, unsafe_allow_javascript=True)
             st.pydeck_chart(
                 deck,
                 height=map_height,
@@ -2848,7 +2894,8 @@ def render_radar() -> None:
                 st.caption(biais)
             else:
                 st.caption(
-                    compte + "Cliquer sur un appareil affiche sa fiche. Chaque "
+                    compte + "Cliquer sur un appareil affiche sa fiche ; Ctrl + molette "
+                    "zoome. Chaque "
                     "silhouette est orientée selon le cap réel ; la couleur "
                     "indique la phase de vol. " + biais
                 )

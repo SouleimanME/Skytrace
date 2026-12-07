@@ -407,14 +407,11 @@ def page_copilot(database: Path, dbt_dir: Path, theme: Theme) -> None:
     # laterale : ce sont des informations sur la conversation, lues avec elle.
     restantes = max(0, SESSION_LIMIT - len(turns))
     pluriel = "s" if restantes > 1 else ""
-    modele = html.escape(os.environ.get("SKYTRACE_AGENT_MODEL", "claude-opus-5-5"))
-    effort = html.escape(os.environ.get("SKYTRACE_AGENT_EFFORT", "medium"))
     infos, action = st.columns([5, 1], vertical_alignment="center")
     with infos:
         st.markdown(
             f'<p class="copilote-quota">{restantes} question{pluriel} restante{pluriel} '
-            f"dans cette session, {daily_quota().remaining()} aujourd'hui sur la démo. "
-            f"Modèle <code>{modele}</code>, effort <code>{effort}</code>.</p>",
+            f"dans cette session, {daily_quota().remaining()} aujourd'hui sur la démo.</p>",
             unsafe_allow_html=True,
         )
     with action:

@@ -13,7 +13,18 @@ skytrace:
       type: duckdb
       path: "{{ env_var('SKYTRACE_DUCKDB_PATH') }}"
       schema: main
-      threads: 4
+      # UN SEUL MODELE A LA FOIS. Chaque requete DuckDB est deja parallele :
+      # elle prend tous les coeurs. Avec quatre fils dbt, quatre grosses
+      # requetes se partageaient le meme plafond de memoire, chacune
+      # croyait pouvoir le prendre en entier, toutes debordaient sur disque
+      # et se ralentissaient l'une l'autre. Mesure le 9 decembre 2026 sur
+      # l'historique de production (38,5 millions de positions, 4 coeurs,
+      # 10 Go) : seuls, dim_aircraft, fct_traffic_hourly et
+      # fct_airport_activity prennent 7 a 10 s sans rien ecrire sur disque ;
+      # ensemble avec fct_flights, plus de 200 s chacun, et sur le runner le
+      # disque se remplissait (73,7 Gio) : la collecte echouait a chaque
+      # passage.
+      threads: 1
       settings:
         # Ne pas garder l'ordre d'insertion : DuckDB n'a plus a tenir en
         # memoire de quoi restituer les lignes dans l'ordre de lecture, ce
@@ -34,7 +45,8 @@ skytrace:
       type: duckdb
       path: "{{ env_var('SKYTRACE_DUCKDB_PATH', ':memory:') }}"
       schema: main
-      threads: 4
+      # Un seul modele a la fois : voir la cible dev.
+      threads: 1
       settings:
         preserve_insertion_order: false
         TimeZone: "UTC"
@@ -47,7 +59,8 @@ skytrace:
       type: duckdb
       path: "{{ env_var('SKYTRACE_DUCKDB_PATH') }}"
       schema: main
-      threads: 4
+      # Un seul modele a la fois : voir la cible dev.
+      threads: 1
       extensions:
         - httpfs
       settings:

@@ -3,7 +3,8 @@
         materialized = "incremental",
         unique_key = ["aircraft_icao24", "snapshot_at"],
         incremental_strategy = "delete+insert",
-        on_schema_change = "append_new_columns"
+        on_schema_change = "append_new_columns",
+        post_hook = "{{ purger_retention('snapshot_at') }}"
     )
 }}
 

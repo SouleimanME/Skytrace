@@ -3,7 +3,8 @@
         materialized = "incremental",
         unique_key = "flight_id",
         incremental_strategy = "delete+insert",
-        on_schema_change = "sync_all_columns"
+        on_schema_change = "sync_all_columns",
+        post_hook = "{{ purger_retention('last_seen') }}"
     )
 }}
 

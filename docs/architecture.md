@@ -92,6 +92,22 @@ stockage et se recalculent à la volée. Seules les tables de faits et de
 dimensions sont matérialisées, car elles sont lues en boucle par le
 tableau de bord.
 
+### Un entrepôt borné, un modèle à la fois
+
+Deux règles tiennent la collecte dans les 16 Go et le disque du runner, quel
+que soit l'âge du projet (`tests/test_entrepot_borne.py` les garde) :
+
+- **dbt construit un modèle à la fois** (`threads: 1`). Chaque requête
+  DuckDB prend déjà tous les cœurs ; quatre grosses requêtes en parallèle se
+  disputaient le même plafond de mémoire et débordaient sur disque jusqu'à le
+  remplir (73,7 Gio, panne du 7 au 9 décembre 2026). Un à la fois, sur
+  l'historique de production : build complet en 120 s, 0,6 Go de débordement,
+  et il passe encore avec 3 Go de mémoire au lieu de 10.
+- **Les tables incrémentales suivent la rétention du lac**
+  (`macros/purger_retention.sql`, 180 jours) : l'entrepôt, restauré d'un
+  passage à l'autre, ne grossit plus sans fin, et le coût de chaque modèle
+  plafonne avec lui.
+
 ### Une exception au contrat de lecture
 
 Le tableau de bord ne lit que les marts, à une exception près : quand on

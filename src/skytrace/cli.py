@@ -99,7 +99,8 @@ def cmd_ingest_air_quality(_: argparse.Namespace) -> int:
     result = ingest_air_quality(get_settings())
     print(
         f"{result.rows} lignes | {result.airports} aeroports "
-        f"| {result.start_date} -> {result.end_date} -> {result.path}"
+        f"| {result.start_date} -> {result.end_date} | {len(result.uris)} fichiers quotidiens"
+        + (f", {result.repris} jour(s) repris de l'ancien fichier" if result.repris else "")
     )
     return 0
 
@@ -931,10 +932,15 @@ def _verdicts_de_qualite(settings) -> list[str]:
 
 
 def _maybe_refresh_air_quality(settings, *, max_age_hours: float = 6.0) -> None:
+    from datetime import UTC, datetime
+
     from skytrace.ingestion import ingest_air_quality
+    from skytrace.ingestion.air_quality import cle_du_jour, reprendre_ancien_fichier
     from skytrace.storage import object_age_seconds
 
-    age = object_age_seconds("open_meteo_air_quality/air_quality.parquet", settings)
+    # Le fichier du jour en cours : absent a minuit UTC, il declenche le
+    # rafraichissement qui l'ouvre.
+    age = object_age_seconds(cle_du_jour(datetime.now(UTC).date()), settings)
     if age is not None and age < max_age_hours * 3600:
         return
     try:
@@ -942,6 +948,12 @@ def _maybe_refresh_air_quality(settings, *, max_age_hours: float = 6.0) -> None:
         logger.info("Qualite de l'air rafraichie : %d lignes", result.rows)
     except Exception as exc:  # noqa: BLE001 - source secondaire, on n'interrompt pas
         logger.warning("Rafraichissement qualite de l'air ignore : %s", exc)
+        # Sans reseau, l'ancien fichier suffit a ouvrir les fichiers quotidiens :
+        # dbt ne trouve pas un lac vide au premier passage apres la migration.
+        try:
+            reprendre_ancien_fichier(settings)
+        except Exception as exc2:  # noqa: BLE001
+            logger.warning("Reprise de l'ancien fichier qualite de l'air ignoree : %s", exc2)
 
 
 def _maybe_refresh_weather(settings) -> None:

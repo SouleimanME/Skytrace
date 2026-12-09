@@ -51,14 +51,19 @@ sources:
         description: >
           Qualite de l'air horaire (NO2, PM2.5, PM10, ozone) mesuree aux
           coordonnees des grands aeroports suivis (Open-Meteo). Deuxieme
-          source, support de l'analyse trafic / pollution.
+          source, support de l'analyse trafic / pollution. Un fichier par
+          jour de mesure : l'historique s'accumule.
         loaded_at_field: ingested_at
         freshness:
           warn_after: { count: 36, period: hour }
           error_after: { count: 96, period: hour }
         meta:
           external_location: >-
-            read_parquet('{{ env_var("SKYTRACE_LAKE_URI") }}/open_meteo_air_quality/air_quality.parquet')
+            read_parquet(
+              '{{ env_var("SKYTRACE_LAKE_URI") }}/open_meteo_air_quality/jour=*/*.parquet',
+              hive_partitioning = false,
+              union_by_name = true
+            )
         columns:
           - name: airport_icao
             description: Code OACI de l'aeroport - cle de jointure avec dim_airport.

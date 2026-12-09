@@ -193,7 +193,7 @@ def write_air_quality(settings, now, hours: int, rng: random.Random) -> int:
     """
     import math
 
-    from skytrace.ingestion.air_quality import AIR_QUALITY_SCHEMA
+    from skytrace.ingestion.air_quality import AIR_QUALITY_SCHEMA, ecrire_par_jour
 
     ingested_at = datetime.now(UTC)
     rows = []
@@ -221,9 +221,12 @@ def write_air_quality(settings, now, hours: int, rng: random.Random) -> int:
             )
 
     table = pa.Table.from_pylist(rows, schema=AIR_QUALITY_SCHEMA)
-    destination = settings.air_quality_dir / "air_quality.parquet"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(table, destination, compression="zstd")
+    # Meme disposition que l'ingestion : un fichier par jour de mesure. Lac
+    # local impose, comme pour les autres fichiers de demo : jamais R2.
+    local = settings.model_copy(update={"r2_bucket": None})
+    if local.uses_r2:
+        raise RuntimeError("la demo ne doit jamais ecrire dans R2")
+    ecrire_par_jour(table, local)
     return len(rows)
 
 

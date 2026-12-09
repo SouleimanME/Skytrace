@@ -7,7 +7,7 @@
 /*
     Qualite de l'air horaire, nettoyee et typee.
 
-    Correspondance 1 pour 1 avec la source. On tronque l'horodatage a l'heure
+    Une ligne par (aeroport, heure). On tronque l'horodatage a l'heure
     (par securite : la source est deja horaire) pour garantir la cle de
     jointure avec l'activite aeroportuaire, elle aussi horaire.
 */
@@ -40,3 +40,10 @@ select *
 from cleaned
 where airport_icao is not null
   and measured_hour is not null
+-- Un fichier par jour, donc pas de doublon attendu. Par precaution, si deux
+-- fichiers portaient la meme heure (reprise de l'ancien fichier unique), la
+-- mesure la plus recemment ingeree l'emporte.
+qualify row_number() over (
+    partition by airport_icao, measured_hour
+    order by ingested_at desc
+) = 1

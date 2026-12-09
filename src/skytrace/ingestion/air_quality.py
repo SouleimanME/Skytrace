@@ -11,23 +11,46 @@ collecte du trafic.
 
 C'est une dimension a rafraichir une fois par jour : les valeurs passees ne
 changent plus, seule la fenetre recente s'etend.
+
+UN FICHIER PAR JOUR DE MESURE. Jusqu'au 9 decembre 2026, chaque
+rafraichissement ecrasait un fichier unique avec les dix derniers jours :
+l'historique ne grandissait jamais, et l'analyse trafic / NO2 plafonnait a
+environ 3 300 heures-aeroport. Desormais chaque jour a son fichier,
+`open_meteo_air_quality/jour=AAAA-MM-JJ/air_quality.parquet`. Un
+rafraichissement reecrit les jours de sa fenetre (le dernier, incomplet, se
+complete ainsi) et ne touche pas aux plus anciens, qui s'accumulent.
+
+L'ancien fichier unique est repris une fois : ses jours absents des
+fichiers quotidiens y sont recopies. Il n'est plus lu ensuite.
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pyarrow as pa
 
 from skytrace.config import Settings, get_settings
 from skytrace.logging_conf import get_logger
-from skytrace.storage import write_parquet
+from skytrace.storage import object_age_seconds, read_parquet, write_parquet
 
 logger = get_logger(__name__)
 
 AIR_QUALITY_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+
+#: Racine des fichiers dans le lac.
+PREFIXE = "open_meteo_air_quality"
+#: L'ancien fichier unique, ecrase a chaque rafraichissement. Repris, plus lu.
+ANCIEN_FICHIER = f"{PREFIXE}/air_quality.parquet"
+
+
+def cle_du_jour(jour: date) -> str:
+    """Cle du fichier d'un jour de mesure (UTC)."""
+    return f"{PREFIXE}/jour={jour.isoformat()}/air_quality.parquet"
+
 
 #: Polluants demandes a l'API, dans l'ordre.
 POLLUTANTS = ("nitrogen_dioxide", "pm2_5", "pm10", "ozone")
@@ -85,17 +108,56 @@ AIR_QUALITY_SCHEMA = pa.schema(
 
 @dataclass(frozen=True)
 class IngestedAirQuality:
-    uri: str
+    #: Les fichiers quotidiens ecrits, du plus ancien au plus recent.
+    uris: tuple[str, ...]
     rows: int
     airports: int
     start_date: str
     end_date: str
+    #: Jours recopies depuis l'ancien fichier unique.
+    repris: int = 0
 
-    @property
-    def path(self):
-        from pathlib import Path
 
-        return Path(self.uri)
+def ecrire_par_jour(table: pa.Table, settings: Settings) -> list[str]:
+    """Ecrit une table de mesures en un fichier par jour UTC. Rend les URI."""
+    par_jour: dict[date, list[dict]] = defaultdict(list)
+    for ligne in table.to_pylist():
+        par_jour[ligne["measured_at"].astimezone(UTC).date()].append(ligne)
+    return [
+        write_parquet(
+            cle_du_jour(jour),
+            pa.Table.from_pylist(par_jour[jour], schema=AIR_QUALITY_SCHEMA),
+            settings,
+        ).uri
+        for jour in sorted(par_jour)
+    ]
+
+
+def reprendre_ancien_fichier(settings: Settings, deja_ecrits: set[date] = frozenset()) -> int:
+    """Recopie les jours de l'ancien fichier unique qui n'ont pas leur fichier.
+
+    Rend le nombre de jours recopies. Un jour qui a deja son fichier n'est pas
+    touche : le fichier quotidien est plus recent que l'ancien.
+    """
+    ancien = read_parquet(ANCIEN_FICHIER, settings)
+    if ancien is None or ancien.num_rows == 0:
+        return 0
+    par_jour: dict[date, list[dict]] = defaultdict(list)
+    for ligne in ancien.to_pylist():
+        par_jour[ligne["measured_at"].astimezone(UTC).date()].append(ligne)
+    repris = 0
+    for jour in sorted(par_jour):
+        if jour in deja_ecrits or object_age_seconds(cle_du_jour(jour), settings) is not None:
+            continue
+        write_parquet(
+            cle_du_jour(jour),
+            pa.Table.from_pylist(par_jour[jour], schema=AIR_QUALITY_SCHEMA),
+            settings,
+        )
+        repris += 1
+    if repris:
+        logger.info("Qualite de l'air : %d jour(s) repris de l'ancien fichier", repris)
+    return repris
 
 
 def _parse_hour(value: str) -> datetime:
@@ -161,10 +223,8 @@ def ingest_air_quality(
 ) -> IngestedAirQuality:
     """Recupere la qualite de l'air recente pour les aeroports suivis.
 
-    La fenetre glissante (`lookback_days`) recouvre largement la periode de
-    collecte du trafic. L'ecriture ecrase le fichier bronze : les valeurs
-    passees etant stables, un rafraichissement complet de la fenetre est plus
-    simple qu'une accumulation incrementale, et reste peu volumineux.
+    La fenetre glissante (`lookback_days`) recouvre les derniers jours ; un
+    fichier par jour de mesure est reecrit, les jours plus anciens restent.
     """
     settings = settings or get_settings()
     settings.ensure_directories()
@@ -191,20 +251,23 @@ def ingest_air_quality(
         row["source"] = "open-meteo/air-quality"
 
     table = pa.Table.from_pylist(all_rows, schema=AIR_QUALITY_SCHEMA)
-    result = write_parquet("open_meteo_air_quality/air_quality.parquet", table, settings)
+    uris = ecrire_par_jour(table, settings)
+    jours = {r["measured_at"].astimezone(UTC).date() for r in all_rows}
+    repris = reprendre_ancien_fichier(settings, jours)
 
     logger.info(
-        "Qualite de l'air ecrite : %d lignes, %d aeroports (%s -> %s) -> %s",
+        "Qualite de l'air ecrite : %d lignes, %d aeroports, %d jours (%s -> %s)",
         table.num_rows,
         len(airports),
+        len(uris),
         start_str,
         end_str,
-        result.uri,
     )
     return IngestedAirQuality(
-        uri=result.uri,
+        uris=tuple(uris),
         rows=table.num_rows,
         airports=len(airports),
         start_date=start_str,
         end_date=end_str,
+        repris=repris,
     )

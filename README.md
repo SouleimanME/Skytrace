@@ -278,6 +278,10 @@ aéroports. Jointe au trafic dans le mart `fct_airport_hourly_air_quality`,
 elle sert une vraie question chiffrée : *plus il y a d'avions autour d'un
 aéroport à une heure donnée, plus le NO2 mesuré au sol est-il élevé ?*
 
+Le lac garde un fichier par jour de mesure, et l'historique s'accumule.
+Jusqu'au 9 décembre 2026, chaque rafraîchissement écrasait les dix jours
+précédents : le panel plafonnait vers 3 300 heures-aéroport.
+
 La réponse, en contrôlant progressivement les facteurs de confusion :
 
 Panel du 4 au 14 septembre 2026 : 3 309 heures-aéroport, 14 aéroports.

@@ -13,8 +13,13 @@ La demarche, en trois niveaux de rigueur croissante :
   3. Correlation intra-aeroport ET de-saisonnalisee : on retire aussi la
      moyenne par heure de la journee, ce qui neutralise le cycle jour/nuit
      partage par le trafic et par l'activite humaine au sol.
+  4. On retire enfin l'effet de chaque JOUR a chaque aeroport : semaine ou
+     week-end, meteo du jour. Ne reste que l'ecart d'une heure a ce qui est
+     habituel a cette heure-la ET ce jour-la.
 
-Si le lien etait reel, il resisterait a ces retraits. On observe l'inverse.
+Chaque niveau controle est accompagne de son intervalle (bootstrap sur les
+aeroports) et de sa p-valeur (inversion de signe par aeroport) : voir
+`skytrace.stats`.
 
 Sorties : un rapport Markdown et une figure PNG dans docs/.
 
@@ -35,6 +40,7 @@ import pandas as pd  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from skytrace.config import get_settings  # noqa: E402
+from skytrace.stats import estimate  # noqa: E402
 from skytrace.warehouse import connect  # noqa: E402
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
@@ -61,9 +67,31 @@ def _demean(frame: pd.DataFrame, value: str, by: list[str]) -> pd.Series:
     return frame[value] - frame.groupby(by)[value].transform("mean")
 
 
-def correlations(panel: pd.DataFrame, pollutant: str) -> dict[str, float]:
-    """Les trois correlations, de la plus naive a la plus controlee."""
+def _demean_deux(frame: pd.DataFrame, value: str, iterations: int = 50) -> pd.Series:
+    """Residu apres retrait de DEUX effets fixes croises.
+
+    (aeroport, heure du jour) et (aeroport, jour) ne sont pas emboites : on
+    les retire tour a tour jusqu'a convergence (projections alternees).
+    """
+    residu = frame[value].astype(float)
+    for _ in range(iterations):
+        residu = residu - residu.groupby(
+            [frame["airport_iata_code"], frame["hour_of_day"]]
+        ).transform("mean")
+        residu = residu - residu.groupby([frame["airport_iata_code"], frame["_jour"]]).transform(
+            "mean"
+        )
+    return residu
+
+
+def correlations(panel: pd.DataFrame, pollutant: str) -> dict:
+    """Les quatre correlations, de la plus naive a la plus controlee.
+
+    Pour les niveaux 2 a 4, `incertitude` donne l'intervalle et la p-valeur,
+    calcules par aeroport : 14 aeroports, pas des milliers d'heures.
+    """
     sub = panel.dropna(subset=["distinct_aircraft", pollutant]).copy()
+    sub["_jour"] = pd.to_datetime(sub["activity_hour"]).dt.date
 
     naive = sub["distinct_aircraft"].corr(sub[pollutant])
 
@@ -77,7 +105,25 @@ def correlations(panel: pd.DataFrame, pollutant: str) -> dict[str, float]:
     po_resid = _demean(sub, pollutant, ["airport_iata_code", "hour_of_day"])
     resid = ac_resid.corr(po_resid)
 
-    return {"naive": naive, "within": within, "resid": resid, "n": len(sub)}
+    # Et l'effet du jour, a chaque aeroport.
+    sub["_x_jour"] = _demean_deux(sub, "distinct_aircraft")
+    sub["_y_jour"] = _demean_deux(sub, pollutant)
+    jour = sub["_x_jour"].corr(sub["_y_jour"])
+
+    sub["_x_resid"], sub["_y_resid"] = ac_resid, po_resid
+    incertitude = {
+        "within": estimate(sub, "distinct_aircraft", pollutant, "airport_iata_code"),
+        "resid": estimate(sub, "_x_resid", "_y_resid", "airport_iata_code"),
+        "jour": estimate(sub, "_x_jour", "_y_jour", "airport_iata_code"),
+    }
+    return {
+        "naive": naive,
+        "within": within,
+        "resid": resid,
+        "jour": jour,
+        "incertitude": incertitude,
+        "n": len(sub),
+    }
 
 
 def per_airport(panel: pd.DataFrame, pollutant: str, min_hours: int = 10) -> pd.DataFrame:
@@ -127,6 +173,16 @@ def fmt(x: float) -> str:
     return f"{x:+.3f}" if pd.notna(x) else "n/a"
 
 
+def fmt_ic(e) -> str:
+    return f"[{e.low:+.3f} ; {e.high:+.3f}]" if pd.notna(e.low) else "n/a"
+
+
+def fmt_p(e) -> str:
+    if pd.isna(e.p_value):
+        return "n/a"
+    return "< 0.001" if e.p_value < 0.001 else f"{e.p_value:.3f}"
+
+
 def write_report(panel: pd.DataFrame, results: dict, per_ap: pd.DataFrame) -> None:
     no2 = results["no2_ugm3"]
     span = f"{panel['activity_hour'].min()} -> {panel['activity_hour'].max()}"
@@ -160,14 +216,18 @@ def write_report(panel: pd.DataFrame, results: dict, per_ap: pd.DataFrame) -> No
         "heure donnee, plus le NO2 mesure au sol est eleve.*"
     )
     lines.append("")
-    lines.append("| Niveau de controle | Correlation avions ~ NO2 |")
-    lines.append("|---|---|")
-    lines.append(f"| 1. Brute (pooled) | **{fmt(no2['naive'])}** |")
-    lines.append(f"| 2. Intra-aeroport (retrait de l'effet aeroport) | **{fmt(no2['within'])}** |")
-    lines.append(
-        f"| 3. Intra-aeroport et de-saisonnalisee (retrait du cycle jour/nuit) "
-        f"| **{fmt(no2['resid'])}** |"
+    inc = no2["incertitude"]
+    lines.append("| Niveau de controle | r avions ~ NO2 | IC 95 % | p |")
+    lines.append("|---|---|---|---|")
+    lines.append(f"| 1. Brute (pooled) | **{fmt(no2['naive'])}** | - | - |")
+    niveaux = (
+        ("2. Intra-aeroport (retrait de l'effet aeroport)", "within"),
+        ("3. + retrait du cycle jour/nuit", "resid"),
+        ("4. + retrait de l'effet du jour (semaine, meteo)", "jour"),
     )
+    for libelle, cle in niveaux:
+        e = inc[cle]
+        lines.append(f"| {libelle} | **{fmt(no2[cle])}** | {fmt_ic(e)} | {fmt_p(e)} |")
     lines.append("")
     lines.append(
         "> Le chiffre est un **coefficient de correlation de Pearson (r)** : "
@@ -191,31 +251,40 @@ def write_report(panel: pd.DataFrame, results: dict, per_ap: pd.DataFrame) -> No
     lines.append("## Interpretation")
     lines.append("")
     lines.append(
-        "La correlation brute, faiblement positive, disparait des qu'on "
-        "controle les facteurs de confusion :"
+        "Chaque niveau retire un facteur de confusion, et le chiffre bouge a "
+        "chaque fois : c'est l'enseignement principal."
     )
     lines.append("")
     lines.append(
         "- **Effet 'entre aeroports'.** Les grands hubs sont dans des "
-        "metropoles au NO2 de fond plus eleve. Ils cumulent donc beaucoup de "
-        "trafic ET beaucoup de NO2, ce qui gonfle la correlation globale sans "
-        "qu'il y ait de lien de cause a effet. Une fois la moyenne de chaque "
-        "aeroport retiree, cet artefact tombe."
+        "metropoles au NO2 de fond plus eleve. Ils cumulent beaucoup de "
+        "trafic ET beaucoup de NO2, ce qui gonfle la correlation brute. Une "
+        "fois la moyenne de chaque aeroport retiree, il ne reste presque rien "
+        f"({fmt(no2['within'])}, p = {fmt_p(inc['within'])})."
     )
     lines.append(
-        "- **Cycle journalier partage.** Trafic aerien et NO2 (chauffage, "
-        "trafic routier) montent le jour et baissent la nuit. Retirer la "
-        "moyenne par heure de la journee neutralise ce co-mouvement."
+        "- **Cycle jour/nuit.** Le trafic aerien reste haut toute la journee ; "
+        "le NO2 culmine aux pointes du matin et du soir et tombe au plus bas "
+        "l'apres-midi, quand l'air se melange. Ce decalage masque le lien : "
+        "une fois la moyenne "
+        "par heure de la journee retiree, une heure plus chargee que "
+        "d'habitude A CETTE HEURE-LA s'accompagne d'un peu plus de NO2 "
+        f"({fmt(no2['resid'])})."
+    )
+    lines.append(
+        "- **Effet du jour.** L'essentiel de ce lien vient pourtant des jours "
+        "entiers : un jour de semaine a plus d'avions et plus de circulation "
+        "qu'un dimanche, une journee sans vent garde le NO2 au sol. Une fois "
+        f"l'effet du jour retire, il reste {fmt(no2['jour'])}."
     )
     lines.append("")
+    r4 = no2["jour"]
     lines.append(
-        "**Conclusion : a l'echelle horaire, le trafic aerien n'est pas un "
-        "predicteur detectable du NO2 au sol.** Le NO2 mesure a proximite d'un "
-        "aeroport est domine par le trafic routier, le chauffage et la "
-        "meteo, pas par les avions eux-memes. Le resultat est presente comme "
-        "une correlation descriptive, jamais comme une causalite - et "
-        "l'hypothese naive de depart est explicitement rejetee par les "
-        "donnees."
+        f"**Conclusion.** A l'echelle horaire, le trafic aerien n'explique "
+        f"qu'une part negligeable du NO2 au sol : r = {fmt(r4)}, soit environ "
+        f"{100 * r4**2:.1f} % de sa variance. Le NO2 mesure pres d'un aeroport "
+        "est domine par le trafic routier, le chauffage et la meteo. Le "
+        "resultat est une correlation descriptive, jamais une causalite."
     )
     lines.append("")
     lines.append("## Limites")
@@ -260,6 +329,7 @@ def main() -> int:
     print(f"  correlation brute   : {fmt(no2['naive'])}")
     print(f"  intra-aeroport      : {fmt(no2['within'])}")
     print(f"  + de-saisonnalisee  : {fmt(no2['resid'])}")
+    print(f"  + effet du jour     : {fmt(no2['jour'])}")
     print(f"\n  rapport : {REPORT}")
     print(f"  figure  : {FIGURE}")
     return 0

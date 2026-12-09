@@ -3896,14 +3896,15 @@ def render_air_quality() -> None:
                 f"{air_quality['r_within']:+.2f}",
                 help=(
                     "Même coefficient, après retrait de la moyenne de chaque "
-                    "aéroport. La corrélation brute, positive, s'inverse : le "
-                    "lien n'est qu'un artefact 'entre aéroports'."
+                    "aéroport. La corrélation brute, positive, tombe à presque "
+                    "rien : elle venait surtout des différences entre aéroports."
                 ),
             )
             st.caption(
                 "r = coefficient de corrélation de Pearson (sans unité, -1 à +1). "
-                "À l'échelle horaire, le trafic aérien n'est pas un prédicteur "
-                "détectable du NO2 au sol. Analyse complète : "
+                "À l'échelle horaire, le trafic aérien n'explique qu'une part "
+                "négligeable du NO2 au sol, une fois retirés aussi le cycle "
+                "jour/nuit et l'effet du jour. Analyse complète : "
                 "`docs/analyse_trafic_qualite_air.md`."
             )
         with right:

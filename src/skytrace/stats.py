@@ -30,7 +30,7 @@ et on regarde combien font au moins aussi fort que la donnee reelle.
 Le test d'avant permutait le polluant heure par heure a l'interieur de
 chaque aeroport. Il supposait les heures interchangeables, ce qu'elles ne
 sont pas : le NO2 d'une heure ressemble a celui de la suivante
-(autocorrelation de 0,89 a un pas sur le panel de decembre 2026). Il voyait
+(autocorrelation de 0,89 a un pas sur le panel de septembre 2026). Il voyait
 3 309 temoins independants la ou il n'y en a guere plus que 14, et rendait
 p = 0,002 avec un intervalle qui contenait zero. Le test par aeroport rend
 p = 0,12 sur la meme donnee : les deux chiffres disent enfin la meme chose.

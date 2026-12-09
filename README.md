@@ -280,18 +280,33 @@ aéroport à une heure donnée, plus le NO2 mesuré au sol est-il élevé ?*
 
 La réponse, en contrôlant progressivement les facteurs de confusion :
 
-| Niveau de contrôle | Corrélation avions ~ NO2 |
-|---|---|
-| Brute (toutes observations) | **+0.15** |
-| Intra-aéroport (retrait de l'effet aéroport) | **-0.23** |
-| Intra-aéroport et dé-saisonnalisée (retrait du cycle jour/nuit) | **-0.16** |
+Panel du 4 au 14 septembre 2026 : 3 309 heures-aéroport, 14 aéroports.
 
-La corrélation positive naïve **s'inverse** une fois retiré l'effet « entre
-aéroports » (les gros hubs sont dans des métropoles au NO2 de fond plus
-élevé). **Conclusion : à l'échelle horaire, le trafic aérien n'est pas un
-prédicteur détectable du NO2 au sol** - dominé par le trafic routier, le
-chauffage et la météo. Le résultat est présenté comme une corrélation
-descriptive, et l'hypothèse naïve est explicitement rejetée par les données.
+| Niveau de contrôle | r avions ~ NO2 | IC 95 % | p |
+|---|---|---|---|
+| Brute (toutes observations) | **+0,20** | - | - |
+| Intra-aéroport (retrait de l'effet aéroport) | **−0,06** | [−0,12 ; +0,01] | 0,12 |
+| + retrait du cycle jour/nuit | **+0,15** | [+0,10 ; +0,19] | 0,002 |
+| + retrait de l'effet du jour (semaine, météo) | **+0,05** | [+0,01 ; +0,09] | 0,03 |
+
+Le chiffre bouge à chaque facteur retiré, et c'est l'enseignement principal :
+
+- **Entre aéroports.** Les gros hubs sont dans des métropoles au NO2 de fond
+  plus élevé : la corrélation brute en est gonflée. Une fois la moyenne de
+  chaque aéroport retirée, il ne reste presque rien.
+- **Cycle jour/nuit.** Le trafic aérien reste haut toute la journée ; le NO2
+  culmine aux pointes du matin et du soir et tombe au plus bas l'après-midi,
+  quand l'air se mélange. Ce décalage masque le lien : à heure égale, une
+  heure plus chargée que d'habitude s'accompagne d'un peu plus de NO2.
+- **Effet du jour.** L'essentiel de ce lien vient des jours entiers : un
+  jour de semaine a plus d'avions et plus de circulation qu'un dimanche, une
+  journée sans vent garde le NO2 au sol. Une fois ce facteur retiré, il
+  reste r = +0,05.
+
+**Conclusion : à l'échelle horaire, le trafic aérien n'explique qu'une part
+négligeable du NO2 au sol**, environ 0,2 % de sa variance. Le NO2 est dominé
+par le trafic routier, le chauffage et la météo. Le résultat est présenté
+comme une corrélation descriptive, jamais comme une causalité.
 
 ### Ce que vaut ce chiffre
 
@@ -309,8 +324,8 @@ seulement **14 aéroports**) :
   positive que négative. On inverse le signe de chaque part pour les
   2^14 = 16 384 combinaisons : la p-valeur est exacte, sans tirage.
 
-Résultat au 7 décembre 2026 : **r = −0,059, IC 95 % [−0,119 ; +0,011],
-p = 0,12**. L'intervalle contient zéro et le test le confirme : à ce stade,
+Résultat pour la corrélation intra-aéroport : **r = −0,059, IC 95 %
+[−0,119 ; +0,011], p = 0,12**. L'intervalle contient zéro et le test le confirme : à ce stade,
 l'effet intra-aéroport n'est pas distinguable du hasard. Il varie d'ailleurs
 beaucoup d'un aéroport à l'autre, de −0,26 à Nice à +0,19 à Roissy.
 

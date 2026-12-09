@@ -50,6 +50,17 @@ JOURS_PAR_DEFAUT = 30
 #: Tests fautifs nommés au plus : au-delà, le compte suffit.
 ECHECS_MAX = 10
 
+#: Erreurs gardées avec leur message, au plus, et longueur de chaque message.
+#:
+#: Le 8 décembre 2026, la collecte a échoué six heures de suite sur un
+#: « Out of Memory » de DuckDB. Le journal disait « 2 modèles en erreur » sans
+#: dire lesquels ni pourquoi : les avertissements habituels remplissaient la
+#: liste des tests fautifs, et les modèles n'y figuraient pas. Il a fallu lire
+#: les journaux GitHub, réservés aux comptes connectés. Les erreurs ont
+#: désormais leur propre liste, message compris, avant tout avertissement.
+ERREURS_MAX = 5
+MESSAGE_MAX = 200
+
 #: Codes de sortie de `skytrace pipeline` (voir CODE_* dans cli.py).
 ISSUES = {0: "réussi", 1: "échec passager", 2: "quota épuisé", 3: "verdict de qualité"}
 
@@ -96,9 +107,17 @@ def resume_dbt(chemin: Path) -> dict[str, Any] | None:
         "ignores": 0,
     }
     echecs: list[str] = []
+    erreurs: list[str] = []
     for resultat in resultats:
         morceaux = str(resultat.get("unique_id", "")).split(".")
         genre, statut = morceaux[0], resultat.get("status")
+        if statut in {"error", "fail"} and len(erreurs) < ERREURS_MAX:
+            nom = (
+                morceaux[-2]
+                if genre in {"test", "unit_test"} and len(morceaux) >= 3
+                else morceaux[-1]
+            )
+            erreurs.append(f"{nom} : {_cause(resultat.get('message'))}")
         if statut == "skipped":
             comptes["ignores"] += 1
         elif genre in {"model", "seed", "snapshot"}:
@@ -113,7 +132,27 @@ def resume_dbt(chemin: Path) -> dict[str, Any] | None:
     return comptes | {
         "duree_s": round(float(duree), 1) if isinstance(duree, int | float) else None,
         "tests_fautifs": echecs,
+        "erreurs": erreurs,
     }
+
+
+def _cause(message: Any) -> str:
+    """La ligne qui dit POURQUOI, tirée du message d'erreur de dbt.
+
+    dbt commence par « Runtime Error in model x (chemin) » : on le sait déjà.
+    La cause est la ligne suivante, par exemple « Out of Memory Error: ... ».
+    Les adresses sont retirées : le journal est affiché sur la démo publique.
+    """
+    lignes = [
+        ligne.strip()
+        for ligne in str(message or "").splitlines()
+        if ligne.strip()
+        and not re.match(r"^(Runtime|Database|Compilation) Error in ", ligne.strip())
+    ]
+    cause = re.sub(
+        r"(?:s3|https?|gs|az)://\S+", "<adresse>", lignes[0] if lignes else "sans message"
+    )
+    return cause if len(cause) <= MESSAGE_MAX else cause[: MESSAGE_MAX - 1] + "…"
 
 
 # ---------------------------------------------------------------------------
@@ -259,6 +298,7 @@ COLONNES = (
     ("tests_erreur", "integer"),
     ("dbt_duree_s", "double"),
     ("tests_fautifs", "varchar"),
+    ("erreurs", "varchar"),
     ("execution", "varchar"),
 )
 
@@ -286,6 +326,7 @@ def ligne(doc: dict[str, Any]) -> tuple[Any, ...] | None:
         )
 
     fautifs = dbt.get("tests_fautifs") or []
+    erreurs = dbt.get("erreurs") or []
     execution = doc.get("execution")
     return (
         debut,
@@ -304,6 +345,7 @@ def ligne(doc: dict[str, Any]) -> tuple[Any, ...] | None:
         entier(dbt.get("tests_erreur")),
         reel(dbt.get("duree_s")),
         ", ".join(str(f) for f in fautifs if isinstance(f, str)) or None,
+        " ; ".join(str(e) for e in erreurs if isinstance(e, str)) or None,
         execution
         if isinstance(execution, str) and execution.startswith("https://github.com/")
         else None,

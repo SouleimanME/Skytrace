@@ -53,7 +53,49 @@ class TestResumeDbt:
             "ignores": 1,
             "duree_s": 212.4,
             "tests_fautifs": ["plausible_y", "grain_z"],
+            "erreurs": ["fct_x : sans message", "grain_z : sans message"],
         }
+
+    def test_erreurs_avec_leur_cause_avant_les_avertissements(self, tmp_path):
+        """Le cas du 8 décembre 2026 : la cause doit se lire dans le journal."""
+        message = (
+            "Runtime Error in model dim_aircraft (models/marts/dim_aircraft.sql)\n"
+            "  Out of Memory Error: failed to offload data block of size 256.0 KiB "
+            "(74.0 GiB/74.0 GiB used).\n  This limit was set by ..."
+        )
+        avertissements = [
+            {"unique_id": f"test.skytrace.accepted_range_{i}.ab", "status": "warn"}
+            for i in range(12)
+        ]
+        chemin = _compte_rendu(
+            tmp_path / "run_results.json",
+            [
+                *avertissements,
+                {"unique_id": "model.skytrace.dim_aircraft", "status": "error", "message": message},
+                {
+                    "unique_id": "test.skytrace.lecture.cd",
+                    "status": "error",
+                    "message": "IO Error: lecture de s3://seau-prive/lac/x.parquet impossible",
+                },
+            ],
+        )
+        resume = passages.resume_dbt(chemin)
+        # La liste des tests fautifs est pleine d'avertissements...
+        assert len(resume["tests_fautifs"]) == passages.ECHECS_MAX
+        # ...mais les erreurs ont la leur, cause comprise, adresses retirees.
+        assert resume["erreurs"] == [
+            "dim_aircraft : Out of Memory Error: failed to offload data block of size "
+            "256.0 KiB (74.0 GiB/74.0 GiB used).",
+            "lecture : IO Error: lecture de <adresse> impossible",
+        ]
+
+    def test_message_trop_long_coupe(self, tmp_path):
+        chemin = _compte_rendu(
+            tmp_path / "run_results.json",
+            [{"unique_id": "model.skytrace.m", "status": "error", "message": "x" * 500}],
+        )
+        (erreur,) = passages.resume_dbt(chemin)["erreurs"]
+        assert len(erreur) <= len("m : ") + passages.MESSAGE_MAX
 
     def test_absent_ou_illisible(self, tmp_path):
         assert passages.resume_dbt(tmp_path / "absent.json") is None

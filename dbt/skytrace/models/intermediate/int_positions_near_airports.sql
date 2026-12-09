@@ -1,8 +1,19 @@
 {{
     config(
-        materialized = "view"
+        materialized = "table"
     )
 }}
+
+/*
+    POURQUOI UNE TABLE. Ce rapprochement etait une vue. Une vue se recalcule
+    a chaque lecture : ses 4 tests et les 6 modeles qui la lisent refaisaient
+    chacun la jointure spatiale sur tout l'historique, jusqu'a 4 a la fois.
+    Depuis le 7 decembre 2026 (38 millions de positions), ces copies
+    debordaient ensemble sur le disque du runner jusqu'a le remplir :
+    "Out of Memory Error: failed to offload data block (74.0 GiB/74.0 GiB
+    used)", et la collecte echouait une fois sur deux. En table, la jointure
+    est calculee une fois par passage ; tests et modeles lisent le resultat.
+*/
 
 /*
     Rapprochement geographique avion <-> aeroport.

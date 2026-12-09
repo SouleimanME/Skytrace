@@ -4139,8 +4139,10 @@ def _render_passages(passages: pd.DataFrame) -> None:
                 next(
                     (
                         str(ligne[c])
-                        for c in ("tests_fautifs", "exception")
-                        if pd.notna(ligne[c]) and ligne[c]
+                        # Les erreurs d'abord : `tests_fautifs` mêle les
+                        # avertissements habituels, qui ne sont pas la cause.
+                        for c in ("erreurs", "exception", "tests_fautifs")
+                        if c in ligne and pd.notna(ligne[c]) and ligne[c]
                     ),
                     "voir l'exécution",
                 )

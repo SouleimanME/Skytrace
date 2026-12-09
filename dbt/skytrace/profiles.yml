@@ -15,6 +15,11 @@ skytrace:
       schema: main
       threads: 4
       settings:
+        # Ne pas garder l'ordre d'insertion : DuckDB n'a plus a tenir en
+        # memoire de quoi restituer les lignes dans l'ordre de lecture, ce
+        # qui allege beaucoup les grosses jointures et agregations. Aucun
+        # modele ne depend de cet ordre : ceux qui en ont besoin trient.
+        preserve_insertion_order: false
         # Sans ce reglage, DuckDB prend le fuseau de la machine. Or
         # `date_trunc('hour', ...)` sur un TIMESTAMPTZ decoupe les buckets
         # dans le fuseau de session : deux developpeurs dans deux fuseaux
@@ -31,6 +36,7 @@ skytrace:
       schema: main
       threads: 4
       settings:
+        preserve_insertion_order: false
         TimeZone: "UTC"
 
     # Cible R2 : le lac brut est lu en s3:// (Cloudflare R2). L'entrepot
@@ -45,6 +51,7 @@ skytrace:
       extensions:
         - httpfs
       settings:
+        preserve_insertion_order: false
         TimeZone: "UTC"
         s3_region: "auto"
         s3_url_style: "path"

@@ -258,7 +258,9 @@ class TestPreRemplissage:
     def test_chaque_tranche_construit_les_vues_amont_avec_ses_bornes(self, tmp_path):
         commande = self._appels(tmp_path)[1][0]
 
-        assert commande[commande.index("--select") + 1] == "+fct_aircraft_positions"
+        assert commande[commande.index("--select") + 1] == (
+            "+fct_aircraft_positions +int_positions_near_airports"
+        )
         assert '"snapshot_limite"' in commande[commande.index("--vars") + 1]
 
     def test_le_plein_rafraichissement_ne_touche_que_la_premiere_tranche(self, tmp_path):

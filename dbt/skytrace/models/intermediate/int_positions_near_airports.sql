@@ -1,18 +1,32 @@
 {{
     config(
-        materialized = "table"
+        materialized = "incremental",
+        unique_key = ["aircraft_icao24", "snapshot_at"],
+        incremental_strategy = "delete+insert",
+        on_schema_change = "append_new_columns"
     )
 }}
 
 /*
-    POURQUOI UNE TABLE. Ce rapprochement etait une vue. Une vue se recalcule
-    a chaque lecture : ses 4 tests et les 6 modeles qui la lisent refaisaient
-    chacun la jointure spatiale sur tout l'historique, jusqu'a 4 a la fois.
-    Depuis le 7 decembre 2026 (38 millions de positions), ces copies
-    debordaient ensemble sur le disque du runner jusqu'a le remplir :
-    "Out of Memory Error: failed to offload data block (74.0 GiB/74.0 GiB
-    used)", et la collecte echouait une fois sur deux. En table, la jointure
-    est calculee une fois par passage ; tests et modeles lisent le resultat.
+    POURQUOI INCREMENTAL. Ce rapprochement etait une vue : ses 4 tests et
+    les 6 modeles qui la lisent refaisaient chacun la jointure spatiale sur
+    tout l'historique, jusqu'a 4 a la fois. Depuis le 7 decembre 2026
+    (38 millions de positions), ces copies debordaient ensemble sur le
+    disque du runner jusqu'a le remplir : "Out of Memory Error: failed to
+    offload data block (74.0 GiB/74.0 GiB used)".
+
+    Le passage en table (8 decembre) ne suffisait pas : la jointure etait
+    calculee une seule fois, mais sur tout l'historique a chaque passage,
+    en parallele de dim_aircraft et fct_traffic_hourly. Le 9 decembre, deux
+    passages de suite echouaient encore (76 GiB). Une position deja
+    rattachee ne change plus : seules les nouvelles sont rapprochees, comme
+    dans fct_aircraft_positions. Sur un entrepot neuf, la premiere
+    construction se fait par tranches (skytrace.warehouse.tranches).
+
+    Consequence assumee : un changement de `airport_activity_radius_km`,
+    `approach_altitude_m` ou du referentiel aeroports ne s'applique qu'aux
+    nouvelles positions. Pour tout recalculer :
+    `dbt run --full-refresh --select int_positions_near_airports+`.
 */
 
 /*
@@ -41,8 +55,16 @@ with low_positions as (
 
     select *
     from {{ ref('fct_aircraft_positions') }}
-    where is_on_ground
-       or barometric_altitude_m <= {{ approach_altitude_m }}
+    where (is_on_ground
+       or barometric_altitude_m <= {{ approach_altitude_m }})
+    {% if is_incremental() and execute %}
+    -- Borne en litteral, pas en sous-requete : voir fct_aircraft_positions,
+    -- le filtre descend ainsi jusqu'a la lecture de la table.
+    {% set dernier = run_query(
+        "select coalesce(max(snapshot_at), timestamptz '1970-01-01') from " ~ this
+    ).columns[0].values()[0] %}
+    and snapshot_at > timestamptz '{{ dernier.isoformat() }}'
+    {% endif %}
 
 ),
 
@@ -124,7 +146,10 @@ nearest as (
     where distance_km <= {{ radius_km }}
     qualify row_number() over (
         partition by aircraft_icao24, snapshot_at
-        order by distance_km
+        -- A distance egale (deux aerodromes aux memes coordonnees, comme
+        -- GB-1348 et GB-1349), l'identifiant tranche : sans lui, le choix
+        -- changeait d'une execution a l'autre.
+        order by distance_km, airport_id
     ) = 1
 
 )

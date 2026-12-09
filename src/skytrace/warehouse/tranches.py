@@ -234,8 +234,11 @@ def pre_remplir(
             "dbt.cli.main",
             "run",
             # `+` : les vues amont sont recreees avec les bornes de la tranche.
+            # Le rapprochement avions-aeroports suit la table de faits : lui
+            # aussi incremental, sa premiere construction sur tout l'historique
+            # remplissait le disque du runner (9 decembre 2026).
             "--select",
-            "+fct_aircraft_positions",
+            "+fct_aircraft_positions +int_positions_near_airports",
             "--vars",
             json.dumps(tranche.variables()),
             "--project-dir",

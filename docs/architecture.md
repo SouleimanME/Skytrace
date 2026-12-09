@@ -80,7 +80,7 @@ survient. Un test unitaire couvre ce cas
 | `stg_opensky__states` | vue | Typage, renommage métier, rejet des positions invalides |
 | `stg_ourairports__airports` | vue | Typage `try_cast`, filtrage aux pistes exploitables |
 | `int_positions_deduplicated` | vue | Une ligne par (appareil, instant) |
-| `int_positions_near_airports` | table | Rapprochement spatial avion <-> aéroport, calculé une fois par passage (une vue le recalculait pour chaque lecteur) |
+| `int_positions_near_airports` | incrémental | Rapprochement spatial avion <-> aéroport : seules les nouvelles positions sont rapprochées à chaque passage |
 | `fct_aircraft_positions` | **incrémental** | Table de faits centrale |
 | `fct_traffic_hourly` | table | Agrégat horaire par pays |
 | `fct_airport_activity` | table | Agrégat horaire par aéroport |

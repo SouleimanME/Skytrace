@@ -894,6 +894,12 @@ table.liaisons td{ padding:var(--s-1) var(--s-2) var(--s-1) 0; border:0;
 @media (prefers-reduced-motion: reduce){
   *{ transition:none !important; animation:none !important; }
 }
+/* Pendant un rejeu, Streamlit passe chaque element deja affiche a un tiers
+   d'opacite jusqu'a ce qu'il soit redessine. Ici les donnees affichees restent
+   justes tant que les nouvelles n'ont pas remplace les anciennes : la page
+   reste lisible et l'element se met a jour sur place. Le temoin d'activite de
+   Streamlit, en haut a droite, signale toujours qu'un calcul est en cours. */
+.stElementContainer[data-stale="true"]{ opacity:1 !important; transition:none !important; }
 """
 
 
@@ -1654,9 +1660,10 @@ def render_hero() -> None:
     )
 
 
-#: Cadence de rafraichissement du radar. La collecte est horaire : recharger
-#: plus souvent n'apporte aucune donnee, mais une minute suffit pour qu'un
-#: releve tout juste publie apparaisse sans que le lecteur ait a recharger.
+#: Cadence a laquelle le radar guette un nouvel entrepot (`veiller_les_donnees`).
+#: La collecte est horaire ; une minute suffit pour qu'un releve tout juste
+#: publie apparaisse sans que le lecteur ait a recharger. Guetter ne coute
+#: qu'un `stat` : la page n'est redessinee que si les donnees ont change.
 #:
 #: Il y avait ici un panneau lateral (interrupteur, neuf intervalles de 15 s a
 #: 24 h, bouton de rechargement) : des reglages de developpeur, exposes au
@@ -4688,26 +4695,17 @@ def render_method() -> None:
 
 
 def render() -> None:
-    """Corps du tableau de bord, réexécuté à chaque rafraîchissement.
+    """Corps du tableau de bord.
 
-    Isolé dans un fragment (voir `page_radar`, qui l'enveloppe avec la
-    cadence choisie) : Streamlit ne rejoue que cette fonction, sans
-    réinitialiser les commandes de la barre latérale.
+    Isolé dans un fragment (voir `page_radar`) : changer un filtre ne rejoue
+    que cette fonction, sans recalculer l'en-tête.
 
-    C'est aussi ICI que l'entrepôt est rafraîchi, et non dans le corps du
-    script. Un `run_every` ne rejoue QUE le fragment : place au niveau du
-    script, la reconstruction n'aurait lieu qu'au chargement initial de la
-    page, et le tableau de bord afficherait indéfiniment des données figées
-    pendant que le collecteur, lui, continue d'alimenter le lac.
+    Il ne se rejoue PLUS tout seul. Il était relancé chaque minute
+    (`run_every`) alors que l'entrepôt ne change qu'une fois par heure :
+    chaque relance grisait la page plusieurs secondes pour redessiner les
+    mêmes chiffres. C'est `veiller_les_donnees` qui guette désormais un
+    nouvel entrepôt, et relance la page entière quand il y en a un.
     """
-    import time as _time
-
-    try:
-        ensure_warehouse_built(int(_time.time() // REBUILD_INTERVAL_SECONDS))
-    except Exception as exc:  # noqa: BLE001 - une reconstruction ratée ne doit
-        # pas vider la page : on garde l'affichage précédent et on le signale.
-        st.warning(f"Rafraîchissement de l'entrepôt impossible : {exc}")
-
     # Deuxième filet. Si la reconstruction a échoué, l'entrepôt peut être à
     # moitié à jour : les colonnes lues par le code n'existent pas encore, et
     # la requête lèverait une BinderException brute au visiteur. Un message
@@ -4719,13 +4717,20 @@ def render() -> None:
             f"{', '.join(manquantes)} manque(nt). Une reconstruction complète "
             "est nécessaire ; elle se déclenche au prochain cycle."
         )
+        st.session_state["version_affichee"] = None
         return
 
+    # Version affichée, notée AVANT de lire l'entrepôt : si un nouveau arrive
+    # pendant le rendu, la veille verra la différence et relancera la page.
+    # En cas d'échec, elle est effacée pour que la veille retente à la minute.
+    st.session_state["version_affichee"] = version_des_donnees()
     try:
         _render_body()
     except duckdb.IOException:
+        st.session_state["version_affichee"] = None
         st.info("Mise à jour de l'entrepôt en cours, affichage dans un instant.")
     except duckdb.BinderException as exc:
+        st.session_state["version_affichee"] = None
         # Colonne absente malgré la vérification : le schéma a bougé entre les
         # deux. On le dit, on ne montre pas la trace.
         st.warning(f"Schéma inattendu dans l'entrepôt : {exc}")
@@ -5140,11 +5145,52 @@ def render_briefing_card(snapshot_key: str) -> None:
     copilote.render_briefing(SETTINGS.resolved_duckdb_path, snapshot_key)
 
 
+def version_des_donnees() -> int | None:
+    """Empreinte de l'entrepôt en place : elle change quand un nouveau le remplace.
+
+    Le téléchargement (`service.telecharger`) comme la reconstruction locale
+    réécrivent le fichier ; les lectures du tableau de bord, en lecture seule,
+    n'y touchent pas.
+    """
+    try:
+        return SETTINGS.resolved_duckdb_path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def veiller_les_donnees() -> None:
+    """Chaque minute : récupère un éventuel nouvel entrepôt, et ne relance la page qu'alors.
+
+    Ce fragment n'affiche rien. Son rejeu ne coûte qu'un `stat` de fichier
+    tant que le créneau de rafraîchissement n'a pas changé, et ne grise donc
+    rien. La page entière n'est relancée que si l'entrepôt affiché n'est plus
+    celui en place : une fois par heure, au rythme de la collecte.
+    """
+    import time as _time
+
+    # Passage exécuté au sein du rendu complet de la page : celle-ci vient
+    # d'être dessinée, rien à comparer. Relancer d'ici, quand le corps a
+    # échoué, relancerait la page en boucle.
+    if st.session_state.pop("rendu_complet", False):
+        return
+    try:
+        ensure_warehouse_built(int(_time.time() // REBUILD_INTERVAL_SECONDS))
+    except Exception as exc:  # noqa: BLE001 - l'affichage en place reste juste,
+        # simplement moins frais ; le créneau suivant retentera.
+        logger.warning("Rafraîchissement de l'entrepôt impossible : %s", exc)
+        return
+    if version_des_donnees() != st.session_state.get("version_affichee"):
+        st.rerun()
+
+
 def page_radar() -> None:
     render_hero()
     # Les filtres sont DANS le fragment, au-dessus de la carte : en changer
     # ne rejoue que ce bloc, et tout ce qu'ils restreignent s'y trouve.
-    st.fragment(run_every=RAFRAICHISSEMENT_S)(render)()
+    st.fragment(render)()
+    # Après le corps, qui vient de noter la version qu'il affiche.
+    st.session_state["rendu_complet"] = True
+    st.fragment(run_every=RAFRAICHISSEMENT_S)(veiller_les_donnees)()
 
 
 def page_copilot() -> None:

@@ -19,12 +19,23 @@ sources:
         freshness:
           warn_after: { count: 2, period: hour }
           error_after: { count: 12, period: hour }
+        # `union_by_name = false`, et non true comme les autres sources : avec
+        # true, DuckDB ouvre le pied de CHAQUE fichier pour en unifier les
+        # schemas, a chaque liaison de la vue. Sur R2, c'etait 249 s par
+        # passage pour 4 306 fichiers, et la duree croissait avec le lac.
+        # Avec false, seul le schema d'un fichier est lu : quelques secondes.
+        #
+        # C'est sans risque parce que chaque fichier est ecrit avec le meme
+        # schema fige, STATES_SCHEMA (src/skytrace/opensky/schema.py), et que
+        # DuckDB associe les colonnes par NOM. tests/test_lecture_du_lac.py
+        # verrouille ce schema : le modifier demande de reecrire le lac, ou
+        # de remettre `union_by_name = true` en acceptant la lenteur.
         meta:
           external_location: >-
             read_parquet(
               '{{ env_var("SKYTRACE_LAKE_URI") }}/opensky_states/**/*.parquet',
               hive_partitioning = true,
-              union_by_name = true
+              union_by_name = false
             )
         columns:
           - name: icao24

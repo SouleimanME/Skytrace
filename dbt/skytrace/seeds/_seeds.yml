@@ -41,8 +41,9 @@ seeds:
   - name: noms_compagnies
     description: >
       Noms de compagnies corriges la ou le referentiel OpenFlights est perime
-      (fusion, changement de nom, code reattribue). Chaque ligne dit pourquoi.
-      Appliques des le staging : tout le projet voit le nom courant.
+      (fusion, changement de nom, code reattribue), ou qu'il ignore. Chaque
+      ligne dit pourquoi. Appliques des le staging : tout le projet voit le
+      nom courant.
     columns:
       - name: airline_icao
         data_tests: [unique, not_null]

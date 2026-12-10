@@ -181,7 +181,9 @@ def exporter(base: Path, nom: str, format_: str) -> bytes:
     if format_ not in ("parquet", "csv") or (format_ == "csv" and not t.csv):
         raise ValueError(f"format non proposé pour {nom} : {format_}")
     with _lecture(base) as connexion:
-        donnees = connexion.execute(f'select * from main."{t.nom}"').fetch_arrow_table()  # noqa: S608
+        # `to_arrow_table` et non `fetch_arrow_table`, retire de DuckDB 2.0 :
+        # l'export tombait au clic, et la CI etait rouge depuis le 6 decembre.
+        donnees = connexion.execute(f'select * from main."{t.nom}"').to_arrow_table()  # noqa: S608
     tampon = io.BytesIO()
     if format_ == "parquet":
         pq.write_table(donnees, tampon, compression="zstd")

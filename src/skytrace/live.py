@@ -17,6 +17,13 @@ qui revient au collecteur :
   * l'echec est mis en cache comme la reussite : OpenSky indisponible n'est
     pas rappele a chaque rafraichissement de chaque visiteur.
 
+L'ATTENTE. La page ne doit jamais attendre OpenSky. Le 10 decembre 2026,
+OpenSky ne repondait plus au serveur du tableau de bord : chaque visiteur
+voyait la page s'arreter sous la carte pendant plus de quatre minutes, le
+temps que le client epuise ses tentatives. La lecture se fait donc en tache
+de fond (`LecteurDirect`) ; la page attend quelques secondes au plus, puis
+montre le dernier releve stocke et le dit.
+
 Quand le direct est indisponible (panne, quota, acces refuse), la carte
 retombe sur le dernier releve stocke et le dit.
 """
@@ -24,6 +31,8 @@ retombe sur le dernier releve stocke et le dit.
 from __future__ import annotations
 
 import os
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -42,6 +51,10 @@ NOEUDS_PAR_MS = 1.943844
 #: stockee doivent classer un appareil de la meme facon.
 SEUIL_TAUX_MS = 1.5
 POSITION_PERIMEE_S = 300
+
+#: Tentatives et delai par requete d'une lecture en direct (voir `lire`).
+TENTATIVES_DIRECT = 2
+DELAI_DIRECT_S = 10.0
 
 CODES_DETRESSE = {"7500": "detournement", "7600": "panne radio", "7700": "urgence generale"}
 
@@ -125,9 +138,15 @@ def lire(settings: Settings) -> Direct:
     compteur = CreditLedger(
         settings.resolved_data_dir / ".live_ledger.json", budget_direct(settings)
     )
+    # Echouer vite : la tranche suivante retentera de toute facon. Les reglages
+    # du collecteur (4 tentatives de 30 s) sont faits pour un passage qui doit
+    # aboutir, pas pour une carte qui a un repli.
+    rapide = settings.model_copy(
+        update={"max_retries": TENTATIVES_DIRECT, "request_timeout": DELAI_DIRECT_S}
+    )
     try:
         settings.resolved_data_dir.mkdir(parents=True, exist_ok=True)
-        with OpenSkyClient(settings, ledger=compteur) as client:
+        with OpenSkyClient(rapide, ledger=compteur) as client:
             releve = client.get_states(BOUNDING_BOXES["world"])
     except Exception as exc:  # noqa: BLE001 - toute panne mene au meme repli
         logger.warning("Direct indisponible : %s", exc)
@@ -142,3 +161,48 @@ def lire(settings: Settings) -> Direct:
     if positions.empty:
         return Direct(positions=None, lu_le=maintenant, erreur="reponse vide d'OpenSky")
     return Direct(positions=positions, lu_le=releve.snapshot_at, ecartees=ecartees)
+
+
+class LecteurDirect:
+    """Une lecture du direct par tranche, faite en tache de fond, partagee par tous.
+
+    `obtenir` ne bloque jamais plus de `attente_s`. Pendant qu'une lecture est
+    en cours, il rend la precedente si elle est encore recente (`fraicheur`
+    tranches au plus), sinon `None` : a l'appelant de montrer le releve stocke.
+    Une seule lecture a la fois : une lecture bloquee n'en empile pas d'autres.
+    """
+
+    def __init__(self, lire: Callable[[], Direct], fraicheur: int = 2) -> None:
+        self._lire = lire
+        self._fraicheur = fraicheur
+        self._verrou = threading.Lock()
+        self._tranche_demandee: int | None = None
+        self._resultat: tuple[int, Direct] | None = None
+        self._fil: threading.Thread | None = None
+
+    def _executer(self, tranche: int) -> None:
+        try:
+            direct = self._lire()
+        except Exception as exc:  # noqa: BLE001 - `lire` ne leve pas ; filet
+            logger.warning("Lecture du direct en echec : %s", exc)
+            direct = Direct(positions=None, lu_le=datetime.now(UTC), erreur="lecture en echec")
+        with self._verrou:
+            self._resultat = (tranche, direct)
+
+    def obtenir(self, tranche: int, attente_s: float) -> Direct | None:
+        with self._verrou:
+            libre = self._fil is None or not self._fil.is_alive()
+            if libre and self._tranche_demandee != tranche:
+                self._tranche_demandee = tranche
+                self._fil = threading.Thread(
+                    target=self._executer, args=(tranche,), name="lecture-direct", daemon=True
+                )
+                self._fil.start()
+            fil = self._fil
+        if fil is not None and attente_s > 0:
+            fil.join(attente_s)
+        with self._verrou:
+            if self._resultat is None:
+                return None
+            lue, direct = self._resultat
+            return direct if tranche - lue <= self._fraicheur else None

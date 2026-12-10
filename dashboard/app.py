@@ -2618,20 +2618,30 @@ def render_snapshot_series() -> None:
 SOURCES_CARTE = {"direct": "En direct", "stocke": "Dernier relevé stocké"}
 
 
-@st.cache_data(ttl=600, show_spinner=False)
-def _direct(tranche: int) -> tuple[pd.DataFrame | None, live.Direct]:
-    """Lecture en direct, PARTAGEE par tous les visiteurs pendant une tranche.
+#: Attente maximale du direct par la page. Au-dela, la carte montre le dernier
+#: releve stocke ; la lecture continue en tache de fond et servira au suivant.
+ATTENTE_DIRECT_S = 4.0
 
-    `tranche` est le numero de l'intervalle en cours (voir
-    `live.intervalle_s`) : tant qu'il ne change pas, aucune session ne
-    rappelle OpenSky. Un echec est garde de meme, pour ne pas marteler une
-    source en panne. Les positions recoivent constructeur et compagnie de
-    `dim_aircraft`, comme le releve stocke : filtres et fiche fonctionnent
-    a l'identique.
+
+@st.cache_resource(show_spinner=False)
+def _lecteur_direct() -> live.LecteurDirect:
+    """Lecteur du direct PARTAGE par tous les visiteurs (voir `live.LecteurDirect`).
+
+    Une lecture par tranche (`live.intervalle_s`) pour tout le monde : aucune
+    session ne rappelle OpenSky tant que la tranche ne change pas, et un echec
+    est garde de meme, pour ne pas marteler une source en panne.
     """
-    direct = live.lire(SETTINGS)
-    if direct.positions is None:
-        return None, direct
+    return live.LecteurDirect(lambda: live.lire(SETTINGS))
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _enrichir_direct(lu_le: str, _direct: live.Direct) -> pd.DataFrame:
+    """Positions en direct + constructeur et compagnie de `dim_aircraft`.
+
+    Comme pour le releve stocke : filtres et fiche fonctionnent a l'identique.
+    `lu_le` identifie la lecture ; le `_direct`, non hache, l'accompagne.
+    """
+    _ = lu_le
     aeronefs = load(
         """
         select a.aircraft_icao24,
@@ -2641,17 +2651,29 @@ def _direct(tranche: int) -> tuple[pd.DataFrame | None, live.Direct]:
         from marts.dim_aircraft a
         where a.aircraft_icao24 in (select unnest(?::varchar[]))
         """,
-        (direct.positions["aircraft_icao24"].tolist(),),
+        (_direct.positions["aircraft_icao24"].tolist(),),
     )
-    positions = direct.positions.merge(aeronefs, on="aircraft_icao24", how="left")
+    positions = _direct.positions.merge(aeronefs, on="aircraft_icao24", how="left")
     positions["manufacturer_group"] = positions["manufacturer_group"].fillna("Inconnu")
-    return positions, direct
+    return positions
 
 
 def positions_en_direct() -> tuple[pd.DataFrame | None, live.Direct]:
     import time
 
-    return _direct(int(time.time() // live.intervalle_s(SETTINGS)))
+    tranche = int(time.time() // live.intervalle_s(SETTINGS))
+    direct = _lecteur_direct().obtenir(tranche, attente_s=ATTENTE_DIRECT_S)
+    # Lecture affichée : la veille relance la page quand une plus récente est prête.
+    st.session_state["direct_affiche"] = (
+        direct.lu_le if direct is not None and direct.positions is not None else None
+    )
+    if direct is None:
+        return None, live.Direct(
+            positions=None, lu_le=datetime.now(UTC), erreur="OpenSky tarde à répondre"
+        )
+    if direct.positions is None:
+        return None, direct
+    return _enrichir_direct(direct.lu_le.isoformat(), direct), direct
 
 
 def render_radar() -> None:
@@ -5159,12 +5181,13 @@ def version_des_donnees() -> int | None:
 
 
 def veiller_les_donnees() -> None:
-    """Chaque minute : récupère un éventuel nouvel entrepôt, et ne relance la page qu'alors.
+    """Chaque minute : ne relance la page que si ce qu'elle montre a vieilli.
 
-    Ce fragment n'affiche rien. Son rejeu ne coûte qu'un `stat` de fichier
-    tant que le créneau de rafraîchissement n'a pas changé, et ne grise donc
-    rien. La page entière n'est relancée que si l'entrepôt affiché n'est plus
-    celui en place : une fois par heure, au rythme de la collecte.
+    Ce fragment n'affiche rien. La page entière n'est relancée que dans deux
+    cas : un nouvel entrepôt est en place (une fois par heure, au rythme de la
+    collecte), ou la carte est en direct et une lecture plus récente que celle
+    affichée est prête (toutes les `live.intervalle_s` secondes). Sinon le
+    rejeu ne coûte qu'un `stat` de fichier.
     """
     import time as _time
 
@@ -5181,6 +5204,16 @@ def veiller_les_donnees() -> None:
         return
     if version_des_donnees() != st.session_state.get("version_affichee"):
         st.rerun()
+    if (st.session_state.get("source_carte") or "direct") == "direct":
+        # Lance aussi, sans l'attendre, la lecture de la tranche qui commence.
+        tranche = int(_time.time() // live.intervalle_s(SETTINGS))
+        direct = _lecteur_direct().obtenir(tranche, attente_s=0)
+        if (
+            direct is not None
+            and direct.positions is not None
+            and direct.lu_le != st.session_state.get("direct_affiche")
+        ):
+            st.rerun()
 
 
 def page_radar() -> None:

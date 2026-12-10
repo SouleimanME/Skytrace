@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -60,8 +61,8 @@ class RelanceError(Exception):
 
 @pytest.fixture
 def veille():
-    """Execute `veiller_les_donnees` isolee, avec un faux `st` et un faux entrepot."""
-    etat = {"session": {}, "version": 1, "echec": None, "construits": []}
+    """Execute `veiller_les_donnees` isolee : faux `st`, faux entrepot, faux direct."""
+    etat = {"session": {}, "version": 1, "echec": None, "construits": [], "direct": None}
 
     class FauxStreamlit:
         session_state = etat["session"]
@@ -80,12 +81,21 @@ def veille():
         def warning(*_args):
             pass
 
+    class FauxLecteur:
+        @staticmethod
+        def obtenir(_tranche, attente_s):
+            assert attente_s == 0, "la veille ne doit jamais attendre OpenSky"
+            return etat["direct"]
+
     espace = {
         "st": FauxStreamlit,
         "ensure_warehouse_built": ensure_warehouse_built,
         "version_des_donnees": lambda: etat["version"],
         "REBUILD_INTERVAL_SECONDS": 600,
         "logger": FauxJournal,
+        "live": SimpleNamespace(intervalle_s=lambda _settings: 90),
+        "SETTINGS": None,
+        "_lecteur_direct": FauxLecteur,
     }
     module = ast.Module(body=[_fonction("veiller_les_donnees")], type_ignores=[])
     exec(compile(module, str(APP), "exec"), espace)  # noqa: S102 - code du depot
@@ -119,3 +129,33 @@ def test_un_telechargement_rate_garde_l_affichage(veille):
     veille["version"] = 2
     veille["echec"] = OSError("R2 injoignable")
     veille["veiller"]()  # ni exception, ni relance
+
+
+def _lecture(heure: str, positions=True):
+    return SimpleNamespace(lu_le=heure, positions=[] if positions else None)
+
+
+def test_un_direct_plus_recent_relance_la_page(veille):
+    veille["session"].update(version_affichee=1, direct_affiche="16:00")
+    veille["direct"] = _lecture("16:01")
+    with pytest.raises(RelanceError):
+        veille["veiller"]()
+
+
+def test_le_direct_deja_affiche_ne_relance_rien(veille):
+    veille["session"].update(version_affichee=1, direct_affiche="16:00")
+    veille["direct"] = _lecture("16:00")
+    veille["veiller"]()
+
+
+def test_un_direct_en_echec_ne_relance_rien(veille):
+    # La carte montre deja le releve stocke : rien de mieux a afficher.
+    veille["session"].update(version_affichee=1, direct_affiche=None)
+    veille["direct"] = _lecture("16:01", positions=False)
+    veille["veiller"]()
+
+
+def test_carte_sur_le_releve_stocke_le_direct_est_ignore(veille):
+    veille["session"].update(version_affichee=1, source_carte="stocke", direct_affiche=None)
+    veille["direct"] = _lecture("16:01")
+    veille["veiller"]()

@@ -46,6 +46,7 @@ flowchart LR
         B["OurAirports<br/>CSV"]
         B2["Open-Meteo<br/>qualité de l'air"]
         B3["OpenSky aircraft DB<br/>+ OpenFlights"]
+        B4["EMEP/EEA<br/>carburant par type"]
     end
 
     subgraph bronze["Bronze - lac de données"]
@@ -64,6 +65,7 @@ flowchart LR
         H["dim_aircraft<br/>dim_airport<br/>dim_airline"]
         K["fct_airport_hourly_air_quality<br/><i>trafic x pollution</i>"]
         L["fct_airline_airport_activity<br/><i>compagnies par aéroport</i>"]
+        M["fct_efficacite_compagnies<br/><i>indice carbone</i>"]
     end
 
     I["Streamlit"]
@@ -72,6 +74,7 @@ flowchart LR
     B --> C
     B2 --> C
     B3 --> C
+    B4 --> C
     C --> D --> E --> F --> G
     D --> H
     F --> H
@@ -82,6 +85,9 @@ flowchart LR
     K --> I
     L --> I
     F --> V --> I
+    V --> M
+    H --> M
+    M --> I
 
     J["Dagster<br/>ordonnancement + lignée + contrôles"] -.pilote.-> C
     J -.pilote.-> D
@@ -256,6 +262,7 @@ différents et deux dimensions conformes.
 | `fct_airport_daily_deviation` | 1 aéroport × 1 jour | Écart à la normale |
 | `fct_flights` | 1 vol d'un appareil | Fait reconstitué - **incrémental** |
 | `fct_ecarts_meteo` | 1 aéroport × 1 jour inhabituel | Écart et météo sur place |
+| `fct_efficacite_compagnies` | 1 compagnie × 1 catégorie d'avion | Indice carbone estimé |
 | `dim_aircraft` | 1 appareil (adresse OACI 24 bits) | Dimension |
 | `dim_airport` | 1 aérodrome | Dimension conforme |
 
@@ -409,6 +416,60 @@ Cela débloque des analyses lisibles :
   Le fret et le régional exploitent des appareils convertis en fin de vie, le
   low-cost renouvelle pour la consommation de carburant. Biais assumé et
   affiché : l'année de construction n'est connue que pour la moitié de la base.
+
+## Indice carbone des compagnies : qui fait mieux, à avion et distance égaux ?
+
+L'onglet **Carbone** estime le CO₂ de chaque vol complet (départ et arrivée
+observés) et classe les compagnies par sobriété. Sur l'historique de
+production au 9 décembre 2026, 204 599 vols sont estimés, soit 71 % des vols
+complets de compagnies de passagers ; le reste vole sur des types hors de la
+table des sièges (jets d'affaires surtout).
+
+**Le carburant** vient du guide européen des inventaires d'émissions
+(EMEP/EEA 2023, chapitre 1.A.3.a, annexe 1 ; valeurs d'EUROCONTROL) : pour
+283 types d'avions, un cycle atterrissage-décollage et une croisière tabulée
+de 125 à 9 000 milles nautiques. Le carburant d'un vol est le cycle plus la
+croisière interpolée à sa distance orthodromique ; 3,15 kg de CO₂ par kg de
+kérosène. La table est téléchargée à la source par la collecte
+([`ingestion/carburant.py`](src/skytrace/ingestion/carburant.py)) et n'est pas
+republiée dans le dépôt.
+
+Un premier prototype utilisait le modèle de performances OpenAP. Il s'écartait
+de la table européenne de −36 % à +66 % selon les types, et donnait aux A320neo
+40 % de carburant en moins que les A320, contre 14 % dans la table et 15 à 20 %
+annoncés par Airbus. Un écart de modèle de cette taille aurait décidé seul du
+classement : il a été abandonné.
+
+**Comparer ce qui est comparable.** Les g de CO₂ par siège-km bruts
+mesureraient surtout la longueur des vols (le décollage pèse lourd sur une
+étape courte) et la taille des avions. L'indice rapporte donc chaque vol à la
+moyenne des avions de sa catégorie (turbopropulseur, jet régional,
+monocouloir, gros porteur) sur des vols de même longueur (tranches de 250 km).
+À 100, la compagnie fait comme la moyenne ; à 90, 10 % de CO₂ en moins par
+siège-km. Une compagnie est classée à partir de 300 vols dans la catégorie.
+
+**Ce qui ressort.** À catégorie et distance égales, ce qui sépare les
+compagnies est surtout l'âge de leurs avions : la part de sièges-km en avions
+de nouvelle génération (neo, MAX, A220, A350, 787) est corrélée à l'indice à
+−0,71 sur les monocouloirs et −0,87 sur les gros porteurs. En tête des
+monocouloirs, Flair, Pegasus, Air India et IndiGo (86 à 87), toutes à plus de
+90 % de neo ou de MAX ; en queue, Delta (107) et Germanwings (108). Sur les gros
+porteurs, Scoot (88) et Virgin Atlantic (89), en 787 et A350, devant Emirates
+(115) et Korean Air (116), en 777.
+
+**Ce que l'indice ne voit pas**, et que l'onglet dit : le remplissage (on
+compte des sièges, pas des passagers), la configuration propre à chaque
+compagnie (les sièges sont ceux d'une configuration typique, la même pour
+toutes ; une cabine dense de compagnie à bas coût est donc sous-estimée), le
+fret en soute, les carburants durables et les traînées de condensation. C'est
+une efficacité de flotte estimée, pas un bilan carbone.
+
+**Les noms aussi devaient être justes.** OpenFlights n'est plus tenu à jour :
+le code TGW y désigne encore Tiger Airways, fondue dans Scoot en 2017, et EAI
+une Elite Air disparue au lieu d'Emerald Airlines. Le seed
+[`noms_compagnies`](dbt/skytrace/seeds/noms_compagnies.csv) corrige six codes,
+une ligne et un motif par correction ; la correction s'applique dès le
+staging, donc à tout le projet.
 
 ## Le rythme du monde, en heure solaire
 
@@ -883,6 +944,7 @@ dbt/skytrace/         Transformations SQL, tests, macros
     models/staging/       Nettoyage et typage
     models/intermediate/  Dédoublonnage, jointure spatiale
     models/marts/         Modèle en étoile
+    seeds/                Référentiels tenus à la main (types d'avions, noms corrigés)
     tests/                Tests singuliers + test générique maison
 orchestration/        Assets, contrôles, jobs et plannings Dagster
 dashboard/            Application Streamlit (auto-reconstruction cloud)

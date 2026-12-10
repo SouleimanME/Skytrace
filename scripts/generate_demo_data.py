@@ -304,6 +304,63 @@ def write_airlines(settings) -> int:
     return len(rows)
 
 
+#: Carburant de demonstration, par type : (cycle LTO en kg, kg par mille
+#: nautique en croisiere). Ordres de grandeur seulement ; la vraie table
+#: (EMEP/EEA, valeurs EUROCONTROL) est telechargee par la collecte et n'est pas
+#: republiee dans le depot.
+DEMO_CARBURANT = {
+    "A320": (800.0, 11.5),
+    "A20N": (700.0, 9.9),
+    "B738": (820.0, 11.8),
+    "B77W": (2600.0, 33.0),
+    "E190": (600.0, 8.4),
+    "AT76": (230.0, 3.9),
+}
+
+#: Distances tabulees (milles nautiques), comme dans la table du guide.
+DEMO_DISTANCES_NM = (125, 250, 500, 750, 1000, 1500, 2000, 3000, 4000, 6000, 8000)
+
+
+def write_carburant(settings) -> int:
+    """Table carburant synthetique, au schema de la vraie (voir ingestion/carburant.py)."""
+    from skytrace.ingestion.carburant import CLE, SCHEMA
+
+    lignes = []
+    for type_, (lto, par_nm) in DEMO_CARBURANT.items():
+        moteur = "TURBOPROP" if type_ == "AT76" else "JET"
+        lignes.append(
+            {
+                "type": type_,
+                "moteur": moteur,
+                "phase": "LTO",
+                "distance_nm": None,
+                "duree_h": None,
+                "carburant_kg": lto,
+                "edition": "demonstration",
+            }
+        )
+        for nm in DEMO_DISTANCES_NM:
+            # Un peu plus par mille sur les etapes courtes (montee) et les
+            # longues (masse de carburant emportee) : une table lineaire
+            # ne testerait pas l'interpolation par segment.
+            facteur = 1.0 + 0.25 * (125 / nm) + 0.08 * (nm / 8000)
+            lignes.append(
+                {
+                    "type": type_,
+                    "moteur": moteur,
+                    "phase": "CCD",
+                    "distance_nm": float(nm),
+                    "duree_h": nm / 450,
+                    "carburant_kg": par_nm * nm * facteur,
+                    "edition": "demonstration",
+                }
+            )
+    destination = settings.raw_dir / CLE
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.Table.from_pylist(lignes, schema=SCHEMA), destination, compression="zstd")
+    return len(lignes)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hours", type=int, default=6, help="Profondeur d'historique simulee.")
@@ -351,9 +408,11 @@ def main() -> int:
     aq_rows = write_air_quality(settings, now, args.hours, rng)
     ac_rows = write_aircraft_db(settings, rng)
     al_rows = write_airlines(settings)
+    carburant_rows = write_carburant(settings)
     print(f"Trafic     : {total_files} snapshots, {total_rows} positions")
     print(f"Qualite air: {aq_rows} lignes horaires")
     print(f"Flotte     : {ac_rows} aeronefs, {al_rows} compagnies")
+    print(f"Carburant  : {carburant_rows} lignes (table de demonstration)")
     print(f"Lac        : {settings.resolved_data_dir}")
     print("\nEtape suivante : skytrace dbt build")
     return 0

@@ -827,6 +827,11 @@ def _pipeline(args: argparse.Namespace) -> int:
     # evite donc de le refaire a chaque cycle.
     _maybe_refresh_fleet(get_settings())
 
+    # Carburant par type d'avion (EMEP/EEA) : la table change une fois par an.
+    # Absente, ou vieille de trois mois : on la (re)telecharge. Secondaire :
+    # sans elle, seul l'indice carbone attend le passage suivant.
+    _maybe_refresh_carburant(get_settings())
+
     # Meteo des journees inhabituelles : lue AVANT le build, a partir des
     # ecarts de l'entrepot tel que l'execution precedente l'a laisse. Le
     # build qui suit les croise aussitot (fct_ecarts_meteo). Source
@@ -1003,6 +1008,21 @@ def _maybe_refresh_fleet(settings, *, max_age_days: float = 25.0) -> None:
         logger.info("Referentiels flotte rafraichis : %d aeronefs", result.rows)
     except Exception as exc:  # noqa: BLE001 - source secondaire, on n'interrompt pas
         logger.warning("Rafraichissement flotte ignore : %s", exc)
+
+
+def _maybe_refresh_carburant(settings, *, max_age_days: float = 90.0) -> None:
+    from skytrace.ingestion import ingest_carburant
+    from skytrace.ingestion.carburant import CLE
+    from skytrace.storage import object_age_seconds
+
+    age = object_age_seconds(CLE, settings)
+    if age is not None and age < max_age_days * 86400:
+        return
+    try:
+        result = ingest_carburant(settings)
+        logger.info("Table carburant EMEP/EEA rafraichie : %d lignes", result.rows)
+    except Exception as exc:  # noqa: BLE001 - source secondaire, on n'interrompt pas
+        logger.warning("Rafraichissement carburant ignore : %s", exc)
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,60 @@
+version: 2
+
+seeds:
+  - name: types_avions
+    description: >
+      Types d'avions de ligne retenus pour l'indice carbone : sieges d'une
+      configuration typique, categorie de comparaison, generation.
+
+      LES SIEGES SONT DES APPROXIMATIONS. Configuration constructeur typique
+      (deux classes ; trois pour les gros porteurs), la meme pour toutes les
+      compagnies : l'indice ne voit ni les cabines denses des compagnies a bas
+      cout, ni les classes affaires. Une version neo ou MAX porte les memes
+      sieges que la version qu'elle remplace : l'ecart d'indice entre les deux
+      vient alors du seul carburant.
+
+      Les jets d'affaires sont absents : leur nombre de sieges varie trop
+      d'un appareil a l'autre pour qu'une valeur typique ait un sens.
+    columns:
+      - name: type
+        description: Code de type OACI (Doc 8643), cle de jointure avec la table carburant.
+        data_tests: [unique, not_null]
+      - name: sieges
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: { min_value: 10, max_value: 600 }
+      - name: categorie
+        description: >
+          Groupe de comparaison. Un regional n'est compare qu'a des regionaux :
+          sur un vol court, un turbopropulseur brule bien moins qu'un jet, et
+          un petit avion moins par vol mais plus par siege qu'un gros.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [turbopropulseur, jet_regional, monocouloir, gros_porteur]
+      - name: nouvelle_generation
+        description: Remotorisation ou nouveau programme (neo, MAX, A220, E2, A350, 787).
+        data_tests: [not_null]
+
+  - name: noms_compagnies
+    description: >
+      Noms de compagnies corriges la ou le referentiel OpenFlights est perime
+      (fusion, changement de nom, code reattribue). Chaque ligne dit pourquoi.
+      Appliques des le staging : tout le projet voit le nom courant.
+    columns:
+      - name: airline_icao
+        data_tests: [unique, not_null]
+      - name: airline_name
+        data_tests: [not_null]
+      - name: motif
+        data_tests: [not_null]
+
+  - name: compagnies_fret
+    description: >
+      Compagnies de fret, ecartees de l'indice carbone : un indicateur par
+      siege n'a pas de sens pour un avion qui n'en a pas.
+    columns:
+      - name: airline_icao
+        data_tests: [unique, not_null]

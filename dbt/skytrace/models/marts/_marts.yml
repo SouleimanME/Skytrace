@@ -712,3 +712,73 @@ models:
           que par leur propre position : un indice de la densité du réseau.
       - name: altitude_mediane_ft
         description: Altitude médiane des appareils en vol, en pieds.
+
+  - name: fct_efficacite_compagnies
+    description: >
+      Indice carbone des compagnies, par categorie d'avion. 100 = l'intensite
+      moyenne (g CO2 / siege-km) de la categorie, distance par distance (tranches
+      de 250 km) ; sous 100, la compagnie emet moins par siege-km que la
+      moyenne a distance egale. Estimation de flotte : ni remplissage, ni
+      configuration propre, ni fret, ni carburants durables. Carburant :
+      guide EMEP/EEA 2023, valeurs EUROCONTROL.
+    columns:
+      - name: airline_icao
+        data_tests: [not_null]
+      - name: aircraft_category
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [turbopropulseur, jet_regional, monocouloir, gros_porteur]
+      - name: vols
+        description: Vols estimes de la compagnie dans la categorie.
+      - name: g_co2_siege_km
+        description: Intensite brute, en g de CO2 par siege-km (depend de la distance).
+      - name: indice_efficacite
+        description: CO2 estime rapporte a la reference de la categorie a distance egale, x 100.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: { min_value: 30, max_value: 300 }
+      - name: part_nouvelle_generation
+        description: Part des sieges-km assures par des avions de nouvelle generation.
+      - name: couverture
+        description: >
+          Part des vols complets de passagers de la compagnie (toutes categories)
+          dont le type d'avion a pu etre estime.
+        data_tests:
+          - accepted_range:
+              arguments: { min_value: 0, max_value: 1 }
+      - name: classable
+        description: Au moins 300 vols dans la categorie.
+
+unit_tests:
+  - name: fct_efficacite_compagnies_compare_a_distance_et_categorie_egales
+    description: >
+      Deux compagnies de monocouloirs sur la meme tranche de distance : 0,1 et
+      0,3 kg de CO2 par siege-km, pour une reference de 0,2. Indices 50 et 150.
+      Le gros porteur de la seconde n'a que lui-meme pour reference : 100.
+      La couverture compte tous les vols complets de la compagnie : la
+      premiere en a deux, dont un seul estime.
+    model: fct_efficacite_compagnies
+    given:
+      - input: ref('int_vols_co2')
+        rows:
+          - {airline_icao: AAA, airline_name: Alpha, aircraft_category: monocouloir, aircraft_type: A20N, is_new_generation: true, distance_km: 600.0, co2_kg: 100.0, seat_km: 1000.0}
+          - {airline_icao: BBB, airline_name: Bravo, aircraft_category: monocouloir, aircraft_type: A320, is_new_generation: false, distance_km: 600.0, co2_kg: 300.0, seat_km: 1000.0}
+          - {airline_icao: BBB, airline_name: Bravo, aircraft_category: gros_porteur, aircraft_type: B77W, is_new_generation: false, distance_km: 3000.0, co2_kg: 500.0, seat_km: 1000.0}
+      - input: ref('fct_flights')
+        rows:
+          - {flight_id: a1, aircraft_icao24: x1, statut: complet, en_cours: false, distance_km: 600.0}
+          - {flight_id: a2, aircraft_icao24: x1, statut: complet, en_cours: false, distance_km: 600.0}
+          - {flight_id: b1, aircraft_icao24: y1, statut: complet, en_cours: false, distance_km: 600.0}
+          - {flight_id: b2, aircraft_icao24: y1, statut: complet, en_cours: false, distance_km: 3000.0}
+      - input: ref('dim_aircraft')
+        rows:
+          - {aircraft_icao24: x1, airline_icao: AAA}
+          - {aircraft_icao24: y1, airline_icao: BBB}
+    expect:
+      rows:
+        - {airline_icao: AAA, aircraft_category: monocouloir, vols: 1, indice_efficacite: 50.0, g_co2_siege_km: 100.0, part_nouvelle_generation: 1.0, couverture: 0.5, classable: false}
+        - {airline_icao: BBB, aircraft_category: monocouloir, vols: 1, indice_efficacite: 150.0, g_co2_siege_km: 300.0, part_nouvelle_generation: 0.0, couverture: 1.0, classable: false}
+        - {airline_icao: BBB, aircraft_category: gros_porteur, vols: 1, indice_efficacite: 100.0, g_co2_siege_km: 500.0, part_nouvelle_generation: 0.0, couverture: 1.0, classable: false}

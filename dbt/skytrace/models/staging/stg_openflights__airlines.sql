@@ -10,6 +10,11 @@
     Grain : un code OACI de compagnie (3 lettres) - c'est le prefixe des
     indicatifs de vol. On ecarte les lignes sans code OACI valide et on
     deduplique en privilegiant les compagnies actives.
+
+    OpenFlights n'est plus tenu a jour : quelques codes portent un nom
+    perime ou celui d'une autre compagnie (TGW s'appelle encore Tiger
+    Airways, Scoot depuis 2017). Le seed `noms_compagnies` les corrige, une
+    ligne et un motif par correction.
 */
 
 with source as (
@@ -31,12 +36,20 @@ typed as (
 
 )
 
-select *
+select
+    typed.airline_icao,
+    coalesce(corrections.airline_name, typed.airline_name)  as airline_name,
+    typed.airline_iata,
+    typed.country,
+    -- Un nom corrige est celui d'une compagnie en activite.
+    typed.is_active or corrections.airline_icao is not null  as is_active
 from typed
-where airline_icao is not null
-  and length(airline_icao) = 3
-  and airline_name is not null
+left join {{ ref('noms_compagnies') }} as corrections
+    on typed.airline_icao = corrections.airline_icao
+where typed.airline_icao is not null
+  and length(typed.airline_icao) = 3
+  and typed.airline_name is not null
 qualify row_number() over (
-    partition by airline_icao
-    order by (case when is_active then 0 else 1 end), airline_name
+    partition by typed.airline_icao
+    order by (case when typed.is_active then 0 else 1 end), typed.airline_name
 ) = 1

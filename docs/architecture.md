@@ -86,6 +86,16 @@ survient. Un test unitaire couvre ce cas
 | `fct_airport_activity` | table | Agrégat horaire par aéroport |
 | `dim_aircraft` | table | Dimension appareil |
 | `dim_airport` | table | Dimension aéroport |
+| `stg_eea__carburant` | vue | Carburant par type d'avion et distance (EMEP/EEA 2023) |
+| `int_vols_co2` | vue | CO₂ estimé de chaque vol complet de passagers |
+| `fct_efficacite_compagnies` | table | Indice carbone par compagnie et catégorie d'avion |
+
+Trois référentiels maintenus à la main sont des **seeds** dbt, versionnés avec
+le code : `types_avions` (sièges et catégorie de 77 types), `noms_compagnies`
+(noms corrigés là où OpenFlights est périmé, avec un motif par ligne) et
+`compagnies_fret` (écartées de l'indice, qui compte des sièges). Le calcul du
+CO₂ est couvert par deux **tests unitaires dbt** sur des lignes écrites à la
+main : les données de démonstration de la CI n'ont pas de vol complet.
 
 Les couches intermédiaires sont des **vues** : elles ne coûtent rien en
 stockage et se recalculent à la volée. Seules les tables de faits et de

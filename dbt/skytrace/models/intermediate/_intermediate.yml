@@ -55,3 +55,72 @@ models:
               arguments:
                 min_value: 0
                 max_value: "{{ var('airport_activity_radius_km') }}"
+
+  - name: int_vols_co2
+    description: >
+      CO2 estime de chaque vol de ligne complet (depart et arrivee connus), selon
+      la methode du guide EMEP/EEA 2023 : cycle LTO du type + phase CCD
+      interpolee a la distance orthodromique, 3,15 kg de CO2 par kg de
+      kerosene. Seuls les vols de passagers sur un type de `types_avions`, de
+      150 km au moins, sont estimes.
+    columns:
+      - name: flight_id
+        data_tests: [unique, not_null]
+      - name: fuel_kg
+        description: Carburant estime du vol, en kg.
+        data_tests:
+          - not_null
+          - accepted_range:
+              arguments: { min_value: 100, max_value: 250000 }
+      - name: co2_kg
+        description: CO2 estime du vol, en kg.
+        data_tests: [not_null]
+      - name: seat_km
+        description: Sieges (configuration typique du type) x distance orthodromique.
+        data_tests: [not_null]
+      - name: aircraft_category
+        data_tests: [not_null]
+
+# Les donnees de demonstration n'ont pas de vol complet : ces tests sur des
+# lignes ecrites a la main sont ce qui verifie le calcul du CO2 en CI.
+unit_tests:
+  - name: int_vols_co2_n_estime_que_les_vols_comparables
+    description: >
+      Un seul vol est estime : complet, termine, de passagers, de 150 km au
+      moins, d'un type connu, dans la plage de la table. Son carburant est le
+      cycle LTO plus la phase CCD interpolee : a 375 milles nautiques, a
+      mi-chemin entre 250 (3 000 kg) et 500 (5 000 kg), 800 + 4 000 = 4 800 kg.
+    model: int_vols_co2
+    given:
+      - input: ref('fct_flights')
+        rows:
+          - {flight_id: ok, aircraft_icao24: a1, statut: complet, en_cours: false, distance_km: 694.5}
+          - {flight_id: fret, aircraft_icao24: c1, statut: complet, en_cours: false, distance_km: 694.5}
+          - {flight_id: incomplet, aircraft_icao24: a1, statut: depart seul, en_cours: false, distance_km: 694.5}
+          - {flight_id: en_cours, aircraft_icao24: a1, statut: complet, en_cours: true, distance_km: 694.5}
+          - {flight_id: trop_court, aircraft_icao24: a1, statut: complet, en_cours: false, distance_km: 100.0}
+          - {flight_id: hors_table, aircraft_icao24: a1, statut: complet, en_cours: false, distance_km: 2315.0}
+          - {flight_id: affaires, aircraft_icao24: g1, statut: complet, en_cours: false, distance_km: 694.5}
+          - {flight_id: sans_compagnie, aircraft_icao24: a2, statut: complet, en_cours: false, distance_km: 694.5}
+      - input: ref('dim_aircraft')
+        rows:
+          - {aircraft_icao24: a1, aircraft_type: A320, airline_icao: AFR, airline_name: Air France}
+          - {aircraft_icao24: a2, aircraft_type: A320, airline_icao: null, airline_name: null}
+          - {aircraft_icao24: c1, aircraft_type: A320, airline_icao: FDX, airline_name: FedEx}
+          - {aircraft_icao24: g1, aircraft_type: GLF6, airline_icao: AFR, airline_name: Air France}
+      - input: ref('compagnies_fret')
+        rows:
+          - {airline_icao: FDX, nom: FedEx Express}
+      - input: ref('types_avions')
+        rows:
+          - {type: A320, sieges: 170, categorie: monocouloir, nouvelle_generation: false}
+      - input: ref('stg_eea__carburant')
+        rows:
+          - {aircraft_type: A320, phase: LTO, distance_nm: null, fuel_kg: 800.0}
+          - {aircraft_type: A320, phase: CCD, distance_nm: 250.0, fuel_kg: 3000.0}
+          - {aircraft_type: A320, phase: CCD, distance_nm: 500.0, fuel_kg: 5000.0}
+          - {aircraft_type: GLF6, phase: LTO, distance_nm: null, fuel_kg: 400.0}
+          - {aircraft_type: GLF6, phase: CCD, distance_nm: 500.0, fuel_kg: 2000.0}
+    expect:
+      rows:
+        - {flight_id: ok, aircraft_category: monocouloir, fuel_kg: 4800.0, co2_kg: 15120.0, seat_km: 118065.0}

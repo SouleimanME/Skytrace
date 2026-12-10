@@ -173,6 +173,25 @@ sources:
           - name: typecode
             description: Code type d'aeronef (A320, B738...).
 
+      - name: eea_carburant
+        description: >
+          Carburant brule par type d'avion selon la distance du vol : guide
+          EMEP/EEA 2023 (chapitre 1.A.3.a Aviation, annexe 1), valeurs
+          EUROCONTROL. Pour chaque type, un cycle atterrissage-decollage (LTO)
+          et une phase montee-croisiere-descente (CCD) tabulee par distance.
+          Telechargee a la source par la collecte (src/skytrace/ingestion/
+          carburant.py) ; le depot ne la republie pas.
+        meta:
+          external_location: >-
+            read_parquet('{{ env_var("SKYTRACE_LAKE_URI") }}/eea_carburant/carburant_par_type.parquet')
+        columns:
+          - name: type
+            description: Code de type OACI.
+          - name: phase
+            description: LTO, LTO-2 (variante du cycle) ou CCD.
+          - name: distance_nm
+            description: Distance orthodromique du vol, en milles nautiques (phase CCD).
+
       - name: openflights_airlines
         description: >
           Referentiel compagnies OpenFlights : code OACI (prefixe d'indicatif)

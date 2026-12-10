@@ -44,3 +44,23 @@ models:
     marts:
       +schema: marts
       +materialized: table
+
+# Referentiels maintenus a la main, versionnes avec le code (voir seeds/_seeds.yml).
+seeds:
+  skytrace:
+    +schema: reference
+    types_avions:
+      +column_types:
+        type: varchar
+        sieges: integer
+        categorie: varchar
+        nouvelle_generation: boolean
+    noms_compagnies:
+      +column_types:
+        airline_icao: varchar
+        airline_name: varchar
+        motif: varchar
+    compagnies_fret:
+      +column_types:
+        airline_icao: varchar
+        nom: varchar

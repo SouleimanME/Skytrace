@@ -134,6 +134,10 @@ HTML = """
 CSS = """
 .ciel{
   --encre:#F2F4F1; --pale:#A9B4BC;
+  /* Les tailles du titre suivent la largeur du heros (cqi), pas celle de la
+     fenetre : sur un grand ecran, le heros reste borne par la page et le
+     chiffre doit tenir sur une ligne dans sa colonne. */
+  container-type:inline-size;
   position:relative; overflow:hidden; border-radius:10px; isolation:isolate;
   height:clamp(560px, 86vh, 880px);
   background:
@@ -156,7 +160,7 @@ canvas:focus-visible{ box-shadow:inset 0 0 0 2px #F08DBB; border-radius:10px; }
 .bas{ position:absolute; left:32px; bottom:30px; max-width:min(46%, 36rem);
   pointer-events:none; }
 .titre{ margin:0; }
-.volets{ display:flex; flex-wrap:wrap; gap:.1em; font-size:clamp(2.75rem, 6vw, 6rem);
+.volets{ display:flex; flex-wrap:nowrap; gap:.1em; font-size:clamp(2.5rem, 6.8cqi, 5.75rem);
   line-height:1; perspective:600px; }
 .volet{ position:relative; display:inline-block; min-width:.78em; padding:.08em .1em .06em;
   text-align:center; background:#0B1218; color:var(--encre); border-radius:.07em;
@@ -168,10 +172,10 @@ canvas:focus-visible{ box-shadow:inset 0 0 0 2px #F08DBB; border-radius:10px; }
 @keyframes claque{ from{ transform:rotateX(-70deg); filter:brightness(.6); } to{ transform:none; } }
 .sep{ display:inline-block; width:.12em; }
 .suite{ display:block; margin-top:.3em; font-stretch:125%; font-weight:650;
-  font-size:clamp(1.25rem, 2.3vw, 2.125rem); letter-spacing:-0.02em; line-height:1.1; }
+  font-size:clamp(1.25rem, 2.25cqi, 2rem); letter-spacing:-0.02em; line-height:1.1; }
 .lu{ position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0);
   white-space:nowrap; }
-.proche{ margin:.7em 0 0; font-size:clamp(1rem, 1.35vw, 1.1875rem); line-height:1.4;
+.proche{ margin:.7em 0 0; font-size:clamp(1rem, 1.4cqi, 1.1875rem); line-height:1.4;
   font-variant-numeric:tabular-nums; }
 .proche b{ font-weight:700; font-stretch:112%; }
 .legende{ margin:12px 0 0; max-width:56ch; color:var(--pale); font-size:.8125rem; line-height:1.55; }
@@ -290,6 +294,10 @@ function vecteur(lat, lon) {
 // en projection equirectangulaire, puis relevees a pas regulier sur la
 // sphere (plus espaces en longitude pres des poles, une rangee sur deux en
 // quinconce). On garde un vecteur unitaire par point.
+//
+// Les cotes, en plus : chaque anneau du fichier en vecteurs unitaires, un
+// triplet NaN entre deux anneaux. Une trame seule ne dessinait pas assez
+// nettement le bord des continents.
 function echantillonner(geo) {
   if (!geo) return null;
   const L = 1440, Hc = 720;
@@ -315,9 +323,20 @@ function echantillonner(geo) {
     }
   }
   g.fill('evenodd');
+  const cotes = [];
+  for (const f of geo.features || []) {
+    const forme = f.geometry;
+    if (!forme) continue;
+    const polys = forme.type === 'Polygon' ? [forme.coordinates]
+      : forme.type === 'MultiPolygon' ? forme.coordinates : [];
+    for (const p of polys) for (const anneau of p) {
+      for (const [lo, la] of anneau) cotes.push(...vecteur(la, lo));
+      cotes.push(NaN, NaN, NaN);
+    }
+  }
   const pix = g.getImageData(0, 0, L, Hc).data;
   const pts = [];
-  const PAS = 1.0;
+  const PAS = 0.8;
   let rang = 0;
   for (let la = -80; la <= 84; la += PAS, rang++) {
     const c = Math.cos(la * RAD);
@@ -328,7 +347,7 @@ function echantillonner(geo) {
       if (pix[(y * L + x) * 4 + 3] > 127) pts.push(...vecteur(la, lo));
     }
   }
-  return Float32Array.from(pts);
+  return { points: Float32Array.from(pts), cotes: Float32Array.from(cotes) };
 }
 
 function chargerTerres() {
@@ -519,8 +538,10 @@ export default function (component) {
   }
   memoire.intro = true;
 
-  let points = null;
-  chargerTerres().then((p) => { if (actif) { points = p; sale = true; } });
+  let points = null, cotes = null;
+  chargerTerres().then((p) => {
+    if (actif && p) { points = p.points; cotes = p.cotes; sale = true; }
+  });
 
   // -- Dessin ---------------------------------------------------------------
   // La nuit : la ou le soleil est sous l'horizon, assombrie en trois voiles
@@ -605,23 +626,38 @@ export default function (component) {
     mer.addColorStop(1, '#0A141C');
     ctx.fillStyle = mer;
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); ctx.fill();
+    // Les cotes passent SOUS le voile de nuit : elles s'y estompent.
+    if (cotes) {
+      ctx.beginPath();
+      let ouvert = false;
+      for (let i = 0; i < cotes.length; i += 3) {
+        const X = cotes[i], Y = cotes[i + 1], Z = cotes[i + 2];
+        if (X !== X || X * b[6] + Y * b[7] + Z * b[8] <= 0) { ouvert = false; continue; }
+        const x = cx + (X * b[0] + Y * b[1] + Z * b[2]) * r;
+        const y = cy - (X * b[3] + Y * b[4] + Z * b[5]) * r;
+        if (ouvert) ctx.lineTo(x, y); else { ctx.moveTo(x, y); ouvert = true; }
+      }
+      ctx.strokeStyle = 'rgba(226,233,237,0.55)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
     if (s) ombrer(b, s, r);
 
     // Terres : jour, crepuscule, nuit.
     if (points) {
       const jour = new Path2D(), aube = new Path2D(), nuit = new Path2D();
-      const d = Math.max(1.1, r / 290), h = d / 2;
+      const d = Math.max(1.2, r / 250), h = d / 2;
       for (let i = 0; i < points.length; i += 3) {
         const X = points[i], Y = points[i + 1], Z = points[i + 2];
         if (X * b[6] + Y * b[7] + Z * b[8] <= 0.02) continue;
         const x = cx + (X * b[0] + Y * b[1] + Z * b[2]) * r;
         const y = cy - (X * b[3] + Y * b[4] + Z * b[5]) * r;
         const l = s ? X * s[0] + Y * s[1] + Z * s[2] : 1;
-        (l > 0.05 ? jour : l > -0.1 ? aube : nuit).rect(x - h, y - h, d, d);
+        (l > 0.03 ? jour : l > -0.06 ? aube : nuit).rect(x - h, y - h, d, d);
       }
-      ctx.fillStyle = 'rgba(214,222,226,0.78)'; ctx.fill(jour);
-      ctx.fillStyle = 'rgba(221,170,78,0.6)'; ctx.fill(aube);
-      ctx.fillStyle = 'rgba(110,130,150,0.3)'; ctx.fill(nuit);
+      ctx.fillStyle = 'rgba(222,230,234,0.85)'; ctx.fill(jour);
+      ctx.fillStyle = 'rgba(232,182,92,0.6)'; ctx.fill(aube);
+      ctx.fillStyle = 'rgba(150,172,192,0.55)'; ctx.fill(nuit);
     }
     ctx.strokeStyle = 'rgba(242,244,241,0.12)';
     ctx.lineWidth = 1;

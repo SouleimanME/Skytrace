@@ -72,6 +72,9 @@ for _key in (
     except Exception:  # noqa: BLE001 - pas de fichier secrets en local : sans effet
         break
 
+import ciel  # noqa: E402
+import hall  # noqa: E402
+
 from skytrace import edition, habitudes, live, meteo, routes, vols  # noqa: E402
 from skytrace.config import get_settings  # noqa: E402
 from skytrace.logging_conf import get_logger  # noqa: E402
@@ -200,6 +203,8 @@ export default function (component) {
 """
 
 sonde_theme = st.components.v2.component("sonde_theme", js=SONDE_THEME_JS)
+hall_navigation = st.components.v2.component("hall_navigation", js=hall.NAVIGATION_JS)
+ciel_rejoue = st.components.v2.component("ciel_rejoue", html=ciel.HTML, css=ciel.CSS, js=ciel.JS)
 
 
 def mode_nuit() -> bool:
@@ -448,21 +453,6 @@ code{ font-family:'JetBrains Mono',monospace; }
 .st-key-ouvert_sql textarea{ font-family:'JetBrains Mono',monospace; font-size:var(--t-sm); }
 /* Un st.html qui ne porte qu'un script ne prend pas de place dans la pile. */
 [data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > script:only-child){ display:none; }
-
-/* ------------------------------------------------------------------ */
-/* En-tete du projet                                                   */
-/* ------------------------------------------------------------------ */
-.mast{
-  display:flex; align-items:baseline; justify-content:space-between;
-  gap:var(--s-3) var(--s-6); flex-wrap:wrap;
-  padding-bottom:var(--s-3); margin-bottom:var(--s-7);
-  border-bottom:2px solid var(--ink);
-}
-.mast-name{
-  font-stretch:var(--wide); font-weight:800; font-size:var(--t-lg);
-  letter-spacing:-0.01em; color:var(--ink); line-height:1;
-}
-.mast-desc{ max-width:64ch; margin:0; color:var(--muted); font-size:var(--t-sm); }
 
 /* Le titre de la page est une PHRASE, composee en grand : c'est le chiffre
    du releve dit en francais, pas un indicateur sous une etiquette. */
@@ -880,7 +870,6 @@ table.liaisons td{ padding:var(--s-1) var(--s-2) var(--s-1) 0; border:0;
 /* ------------------------------------------------------------------ */
 @media (max-width: 640px){
   .block-container{ padding-top:calc(60px + var(--s-4)); padding-left:var(--s-3); padding-right:var(--s-3); }
-  .mast{ margin-bottom:var(--s-5); }
   .lead-title{ font-size:2.125rem; }
   .page-title{ font-size:var(--t-xl); }
   h2{ font-size:var(--t-md) !important; }
@@ -910,6 +899,152 @@ table.liaisons td{ padding:var(--s-1) var(--s-2) var(--s-1) 0; border:0;
    reste lisible et l'element se met a jour sur place. Le temoin d'activite de
    Streamlit, en haut a droite, signale toujours qu'un calcul est en cours. */
 .stElementContainer[data-stale="true"]{ opacity:1 !important; transition:none !important; }
+
+/* ------------------------------------------------------------------ */
+/* Le HALL DE DEPARTS                                                  */
+/* ------------------------------------------------------------------ */
+/* Trois pieces empruntees a l'aerogare, et a elle seule : les volets du
+   tableau Solari pour le chiffre du releve, le tableau des departs pour
+   le sommaire, un bandeau d'embarquement qui suit le lecteur. Le tableau
+   est la seule surface sombre de la page claire : c'est la piece forte,
+   tout le reste garde la carte aeronautique. */
+:root{
+  --board:      #16212C;
+  --board-cell: #22303B;
+  --board-ink:  #F2F4F1;
+  --board-dim:  #A9B4BC;
+  --board-hot:  #F08DBB;
+  --board-line: #2E3D49;
+}
+html[data-skytrace="dark"]{
+  --board:      #070D13;
+  --board-cell: #15212B;
+  --board-line: #22303B;
+}
+
+/* -- Tableau des departs : le sommaire du projet ----------------------- */
+.departs{ background:var(--board); color:var(--board-ink); border-radius:6px;
+  padding:var(--s-5) var(--s-5) var(--s-3); margin:var(--s-6) 0 var(--s-7); }
+.departs-tete{ display:flex; align-items:baseline; justify-content:space-between;
+  flex-wrap:wrap; gap:var(--s-2) var(--s-5); margin:0 0 var(--s-4); }
+.departs-titre{ font-stretch:var(--wide); font-weight:750; font-size:var(--t-xl);
+  letter-spacing:-0.02em; line-height:1; color:var(--board-ink); margin:0; }
+.departs-chapeau{ color:var(--board-dim); font-size:var(--t-sm); margin:0; max-width:56ch; }
+.departs-cols, .depart{
+  display:grid; grid-template-columns:minmax(11rem,15rem) minmax(0,1fr) 9.5rem;
+  column-gap:var(--s-5); align-items:center;
+}
+.departs-cols{ color:var(--board-dim); font-size:var(--t-xs); font-stretch:var(--cond);
+  padding:0 var(--s-2) var(--s-2); border-bottom:1px solid var(--board-line); }
+.departs-groupe{ color:var(--board-dim); font-size:var(--t-xs); font-stretch:var(--cond);
+  padding:var(--s-4) var(--s-2) var(--s-1); margin:0; }
+a.depart{
+  padding:var(--s-2); border-bottom:1px solid var(--board-line);
+  color:var(--board-ink) !important; text-decoration:none !important; border-radius:3px;
+}
+.depart .dest{
+  position:relative; display:block; padding:var(--s-2) var(--s-3);
+  background:var(--board-cell); border-radius:3px;
+  font-stretch:var(--semi); font-weight:700; font-size:var(--t-md); line-height:1.2;
+  transform-origin:50% 50%; isolation:isolate;
+}
+/* La charniere passe DERRIERE les lettres : devant, elle se lirait barree. */
+.depart .dest::after{ content:""; position:absolute; left:0; right:0; top:50%; height:1px;
+  background:var(--board); z-index:-1; }
+.depart .voir{ color:var(--board-dim); font-size:var(--t-sm); line-height:1.45; }
+.depart .voir b{ color:var(--board-ink); font-weight:600; font-variant-numeric:tabular-nums; }
+.depart .porte{ justify-self:end; font-size:var(--t-sm); font-weight:600;
+  color:var(--board-dim); white-space:nowrap; }
+a.depart:hover, a.depart:focus-visible{ background:rgba(240,141,187,0.10); }
+a.depart:hover .porte, a.depart:focus-visible .porte{ color:var(--board-hot); }
+a.depart:hover .dest, a.depart:focus-visible .dest{ animation:volet-bascule 320ms ease-out; }
+a.depart:focus-visible{ outline:2px solid var(--board-hot); outline-offset:-2px; }
+@keyframes volet-bascule{ 0%{ transform:rotateX(0); } 45%{ transform:rotateX(-80deg); }
+  100%{ transform:rotateX(0); } }
+
+/* -- Bandeau d'embarquement : il suit le lecteur une fois le tableau passe */
+.dock{
+  position:fixed; left:50%; bottom:var(--s-4); z-index:999990;
+  transform:translate(-50%, calc(100% + var(--s-5))); transition:transform 260ms ease;
+  display:flex; align-items:center; gap:var(--s-1); max-width:calc(100vw - var(--s-5));
+  overflow-x:auto; scrollbar-width:none; padding:var(--s-1);
+  background:var(--board); border:1px solid var(--board-line); border-radius:8px;
+  box-shadow:0 12px 32px rgba(9,18,26,.28);
+}
+.dock::-webkit-scrollbar{ display:none; }
+.dock.visible{ transform:translate(-50%, 0); }
+.dock a{ flex:none; padding:var(--s-2) var(--s-3); border-radius:5px; white-space:nowrap;
+  color:var(--board-dim) !important; text-decoration:none !important;
+  font-size:var(--t-sm); font-weight:600; font-stretch:var(--semi); }
+.dock a:hover{ color:var(--board-ink) !important; background:var(--board-cell); }
+.dock a[aria-current="true"]{ color:var(--board-ink) !important; background:var(--board-cell);
+  box-shadow:inset 0 -2px 0 var(--board-hot); }
+.dock a:focus-visible{ outline:2px solid var(--board-hot); outline-offset:1px; }
+.dock .dock-nom{ color:var(--board-ink) !important; font-stretch:var(--wide); font-weight:800; }
+.dock .dock-sep{ flex:none; width:1px; align-self:stretch; margin:var(--s-1) var(--s-1);
+  background:var(--board-line); }
+.dock a.dock-chercher{ color:var(--board-ink) !important; }
+.departs-chercher{ display:inline-flex; align-items:center; gap:var(--s-2);
+  color:var(--board-ink) !important; text-decoration:none !important;
+  font-size:var(--t-sm); font-weight:600; padding:var(--s-1) var(--s-3);
+  border:1px solid var(--board-line); border-radius:5px; }
+.departs-chercher:hover{ background:var(--board-cell); }
+.departs-chercher:focus-visible{ outline:2px solid var(--board-hot); outline-offset:2px; }
+.dock kbd, .departs-chercher kbd, .palette kbd{
+  font-family:inherit; font-size:var(--t-xs); font-weight:600; color:var(--board-dim);
+  border:1px solid var(--board-line); border-radius:3px; padding:0 var(--s-1);
+  margin-left:var(--s-1); background:transparent; }
+
+/* -- Palette : Ctrl K, ou /, ouvre une recherche sur toutes les rubriques */
+.palette{ position:fixed; inset:0; z-index:999995; display:flex; justify-content:center;
+  align-items:flex-start; padding:14vh var(--s-4) var(--s-4);
+  background:rgba(7,13,19,.55); backdrop-filter:blur(3px); }
+.palette[hidden]{ display:none; }
+.palette-boite{ width:min(640px, 100%); background:var(--board); color:var(--board-ink);
+  border:1px solid var(--board-line); border-radius:10px; overflow:hidden;
+  box-shadow:0 24px 64px rgba(0,0,0,.45); animation:palette-entree 140ms ease-out; }
+@keyframes palette-entree{ from{ opacity:0; transform:translateY(-6px) scale(.985); } }
+.palette input{ width:100%; box-sizing:border-box; border:0; outline:none;
+  background:transparent; color:var(--board-ink); font:inherit; font-size:var(--t-lg);
+  font-stretch:var(--semi); padding:var(--s-4) var(--s-5);
+  border-bottom:1px solid var(--board-line); }
+.palette input::placeholder{ color:var(--board-dim); }
+.palette ul{ list-style:none; margin:0; padding:var(--s-2); max-height:min(56vh, 460px);
+  overflow-y:auto; }
+.palette li{ display:grid; grid-template-columns:minmax(8rem, 11rem) minmax(0,1fr) auto;
+  gap:var(--s-4); align-items:baseline; padding:var(--s-2) var(--s-3); border-radius:6px;
+  cursor:pointer; }
+.palette li[aria-selected="true"]{ background:var(--board-cell);
+  box-shadow:inset 2px 0 0 var(--board-hot); }
+.palette .p-nom{ font-weight:700; font-stretch:var(--semi); }
+.palette .p-voir{ color:var(--board-dim); font-size:var(--t-sm); line-height:1.4;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.palette .p-genre{ color:var(--board-dim); font-size:var(--t-xs); }
+.palette .p-vide{ display:block; color:var(--board-dim); cursor:default; }
+.palette-pied{ margin:0; padding:var(--s-2) var(--s-5) var(--s-3); color:var(--board-dim);
+  font-size:var(--t-xs); border-top:1px solid var(--board-line); }
+@media (max-width: 640px){
+  .palette{ padding-top:var(--s-5); }
+  .palette li{ grid-template-columns:minmax(0,1fr) auto; }
+  .palette .p-voir{ grid-column:1 / -1; grid-row:2; white-space:normal; }
+}
+
+/* Un saut vers les onglets ou le titre s'arrete sous l'en-tete fixe. */
+[data-testid="stTabs"], .st-key-ciel{ scroll-margin-top:84px; }
+/* Le bandeau ne doit jamais masquer le bas de la page. */
+.block-container{ padding-bottom:calc(var(--s-7) + 56px); }
+
+@media (max-width: 640px){
+  .departs{ padding:var(--s-4) var(--s-3) var(--s-2); margin-left:calc(-1 * var(--s-1));
+    margin-right:calc(-1 * var(--s-1)); }
+  .departs-cols{ display:none; }
+  .depart{ grid-template-columns:minmax(0,1fr) auto; row-gap:var(--s-2); }
+  .depart .voir{ grid-column:1 / -1; grid-row:2; }
+}
+@media (prefers-reduced-motion: reduce){
+  .dock{ transition:none; }
+  .palette-boite{ animation:none; }
+}
 """
 
 
@@ -953,7 +1088,7 @@ def inject_theme() -> None:
     # theme que le serveur croit actif : la page bascule a l'instant meme ou
     # le lecteur change de theme, et jamais a moitie.
     nuit = _variables_css(TOKENS_NUIT, 'html[data-skytrace="dark"]')
-    cache = ".st-key-sonde_theme{display:none}"
+    cache = ".st-key-sonde_theme,.st-key-hall_navigation{display:none}"
     st.markdown(f"<style>{THEME_CSS}{nuit}{cache}</style>", unsafe_allow_html=True)
 
 
@@ -1720,26 +1855,6 @@ def graphique(figure, cle: str, titre: str) -> None:
     """
     st.plotly_chart(figure, width="stretch", config=chart_config())
     copilote.render_lecture(figure, cle, titre)
-
-
-def render_hero() -> None:
-    """En-tete du projet, sur la page Radar seulement.
-
-    Une ligne : le nom, et ce que fait le projet dit en une phrase. Les
-    technologies sont decrites dans l'onglet Architecture ; les aligner ici
-    en pastilles faisait de l'en-tete un CV plutot qu'une page.
-    """
-    st.markdown(
-        """
-        <div class="mast">
-          <div class="mast-name">SkyTrace</div>
-          <p class="mast-desc">Les positions ADS-B des avions du monde entier, relevées
-          chaque heure par le réseau OpenSky, modélisées avec dbt dans DuckDB, et
-          interrogeables en français avec Claude.</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
 
 
 #: Cadence a laquelle le radar guette un nouvel entrepot (`veiller_les_donnees`).
@@ -4789,12 +4904,12 @@ CATEGORIES_CARBONE = {
 EXTREMITES_CARBONE = 10
 
 
-def phrase_carbone(indice: pd.DataFrame) -> str | None:
-    """La phrase de l'en-tete : la plus sobre et la moins sobre d'une categorie.
+def extremes_carbone(indice: pd.DataFrame) -> tuple[str, pd.DataFrame] | None:
+    """La categorie comparee et ses compagnies, de la plus sobre a la moins sobre.
 
     Monocouloirs de preference : c'est la categorie la plus fournie et la plus
-    comparable d'une compagnie a l'autre. Rend None s'il n'y a pas au moins
-    deux compagnies classees. Les noms viennent d'OpenFlights : echappes.
+    comparable d'une compagnie a l'autre. None s'il n'y a pas au moins deux
+    compagnies classees.
     """
     if indice.empty:
         return None
@@ -4803,6 +4918,34 @@ def phrase_carbone(indice: pd.DataFrame) -> str | None:
     ici = indice[indice["aircraft_category"] == categorie].sort_values("indice_efficacite")
     if len(ici) < 2:
         return None
+    return categorie, ici
+
+
+def charger_indice_carbone() -> pd.DataFrame | None:
+    """L'indice classable, ou None tant que l'entrepot ne le porte pas."""
+    try:
+        return load(
+            """
+            select airline_name, aircraft_category, vols, indice_efficacite
+            from marts.fct_efficacite_compagnies
+            where classable
+            """
+        )
+    except duckdb.CatalogException:
+        return None  # l'indice arrive avec la prochaine mise a jour de l'entrepot
+
+
+def phrase_carbone(indice: pd.DataFrame) -> str | None:
+    """La phrase de l'en-tete : la plus sobre et la moins sobre d'une categorie.
+
+    Monocouloirs de preference : c'est la categorie la plus fournie et la plus
+    comparable d'une compagnie a l'autre. Rend None s'il n'y a pas au moins
+    deux compagnies classees. Les noms viennent d'OpenFlights : echappes.
+    """
+    extremes = extremes_carbone(indice)
+    if extremes is None:
+        return None
+    categorie, ici = extremes
     sobre, gourmande = ici.iloc[0], ici.iloc[-1]
     nombre = f"{int(indice['vols'].sum()):,}".replace(",", "\u00a0")
     libelle = CATEGORIES_CARBONE.get(categorie, categorie).lower()
@@ -4820,19 +4963,25 @@ def phrase_carbone(indice: pd.DataFrame) -> str | None:
 
 def render_carbone_entete() -> None:
     """L'indice carbone en une phrase, sous les indicateurs du radar."""
-    try:
-        indice = load(
-            """
-            select airline_name, aircraft_category, vols, indice_efficacite
-            from marts.fct_efficacite_compagnies
-            where classable
-            """
-        )
-    except duckdb.CatalogException:
-        return  # l'indice arrive avec la prochaine mise a jour de l'entrepot
+    indice = charger_indice_carbone()
+    if indice is None:
+        return
     phrase = phrase_carbone(indice)
     if phrase:
         st.markdown(f'<div class="carbone-band">{phrase}</div>', unsafe_allow_html=True)
+
+
+def render_departs(en_vol: int, aeroports: int) -> None:
+    """Le tableau des departs, puis le bandeau d'embarquement qui le relaie."""
+    sobre = gourmande = None
+    indice = charger_indice_carbone()
+    extremes = extremes_carbone(indice) if indice is not None else None
+    if extremes is not None:
+        ici = extremes[1]
+        sobre, gourmande = str(ici.iloc[0]["airline_name"]), str(ici.iloc[-1]["airline_name"])
+    textes = hall.apercus(en_vol, aeroports, sobre, gourmande)
+    st.markdown(hall.tableau_departs(textes), unsafe_allow_html=True)
+    st.markdown(hall.bandeau(), unsafe_allow_html=True)
 
 
 def render_carbone() -> None:
@@ -5137,13 +5286,16 @@ def _render_body() -> None:
     ).sort_values("snapshot_at")
     en_vol = int(vol["aeronefs"].iloc[-1]) if len(vol) else 0
 
-    # Le titre de la page est le releve lui-meme, dit en une phrase. Espace
-    # insecable dans le nombre : "8" et "291" ne doivent jamais se separer.
-    nombre = f"{en_vol:,}".replace(",", "\u00a0")
-    st.markdown(
-        f'<div class="lead-title" role="heading" aria-level="1">'
-        f"{nombre} avions en vol au dernier relevé</div>",
-        unsafe_allow_html=True,
+    # Le premier ecran : le globe du dernier releve, rejoue a l'estime sous
+    # le vrai soleil, et le titre de la page en volets. Voir dashboard/ciel.py.
+    ciel_rejoue(
+        key="ciel",
+        data=ciel.charge_utile(
+            load(ciel.REQUETE),
+            en_vol,
+            moment_lisible(last_seen),
+            instant=last_seen.timestamp(),
+        ),
     )
 
     # Seuils calibrés sur le comportement RÉEL du cron GitHub Actions, pas sur
@@ -5227,6 +5379,11 @@ def _render_body() -> None:
     # onglet suit directement le radar.
     section("Indice carbone", render_carbone_entete)
 
+    # -- Departs -----------------------------------------------------------
+    # Le sommaire des dix rubriques, avant tout le reste : ce qui se cache
+    # sous les onglets et dans les autres pages se voit des le premier ecran.
+    section("Départs", render_departs, en_vol, int(airports_active))
+
     # -- Briefing IA -------------------------------------------------------
     # Une redaction par releve, partagee par toutes les sessions : la cle de
     # cache est l'horodatage du dernier releve, pas l'heure de la page.
@@ -5248,9 +5405,7 @@ def _render_body() -> None:
     # donc inchangé, et c'est voulu : les requêtes sont mises en cache, et
     # découvrir un onglet vide le temps qu'il se remplisse serait pire que
     # de tout préparer d'avance.
-    radar, carbone, journal, trafic, flotte, analyse, coulisses = st.tabs(
-        ["Radar", "Carbone", "Journal", "Trafic", "Flotte", "Analyse", "Coulisses"]
-    )
+    radar, carbone, journal, trafic, flotte, analyse, coulisses = st.tabs(list(hall.ONGLETS))
 
     # Chaque section est isolee : voir `section()`. Une seule d'entre elles
     # qui echoue ne doit plus emporter la page entiere.
@@ -5540,7 +5695,8 @@ def veiller_les_donnees() -> None:
 
 
 def page_radar() -> None:
-    render_hero()
+    # Le script du tableau des departs et du bandeau ; sans rendu propre.
+    hall_navigation(key="hall_navigation")
     # Les filtres sont DANS le fragment, au-dessus de la carte : en changer
     # ne rejoue que ce bloc, et tout ce qu'ils restreignent s'y trouve.
     st.fragment(render)()

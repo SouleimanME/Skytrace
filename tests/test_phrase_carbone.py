@@ -21,7 +21,7 @@ def _phrase_carbone():
     noeuds = [
         n
         for n in ARBRE.body
-        if (isinstance(n, ast.FunctionDef) and n.name == "phrase_carbone")
+        if (isinstance(n, ast.FunctionDef) and n.name in {"phrase_carbone", "extremes_carbone"})
         or (
             isinstance(n, ast.Assign)
             and any(getattr(c, "id", None) == "CATEGORIES_CARBONE" for c in n.targets)

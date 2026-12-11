@@ -50,7 +50,7 @@ ACCELERATION = 600
 #: (en l'air, position fraiche, au dernier releve).
 REQUETE = """
 select p.aircraft_icao24, p.longitude, p.latitude, p.heading_deg, p.ground_speed_kt,
-       p.barometric_altitude_ft, p.callsign, a.aircraft_type
+       p.barometric_altitude_ft, p.callsign, a.aircraft_type, a.airline_icao
 from marts.fct_aircraft_positions p
 left join marts.dim_aircraft a on a.aircraft_icao24 = p.aircraft_icao24
 where p.snapshot_at = (select max(snapshot_at) from marts.fct_aircraft_positions)
@@ -186,6 +186,10 @@ def charge_utile(
     temps_dispo: bool = False,
     temps: dict | None = None,
     fiche: dict | None = None,
+    co2: list[int] | None = None,
+    aeroports: dict | None = None,
+    routes: list[dict] | None = None,
+    surligne: dict | None = None,
 ) -> dict:
     """Ce que le navigateur recoit : des colonnes de nombres, compactes.
 
@@ -215,6 +219,11 @@ def charge_utile(
         "temps_dispo": bool(temps_dispo),
         "temps": temps,
         "fiche": fiche,
+        # Les couches (voir couches.py) : None quand l'entrepot ne les porte pas.
+        "co2": co2,
+        "aeroports": aeroports,
+        "routes": routes,
+        "surligne": surligne,
     }
 
 
@@ -332,6 +341,10 @@ HTML = """
       <span class="lu"></span>
     </div>
     <p class="proche" hidden></p>
+    <div class="passages" hidden>
+      <p class="p-titre"></p>
+      <ol></ol>
+    </div>
     <p class="legende"></p>
   </div>
   <aside class="fiche" hidden aria-label="Avion suivi">
@@ -340,19 +353,41 @@ HTML = """
     <p class="f-cie"></p>
     <dl></dl>
     <p class="f-note"></p>
-    <button class="f-fermer" type="button">Arrêter le suivi</button>
+    <div class="f-boutons">
+      <button class="f-cockpit" type="button" aria-pressed="false" hidden>Vue du cockpit</button>
+      <button class="f-fermer" type="button">Arrêter le suivi</button>
+    </div>
   </aside>
+  <div class="coin">
+  <div class="couches" role="group" aria-label="Ce que montre le globe">
+    <button class="b-carbone" type="button" aria-pressed="false" hidden>Indice carbone</button>
+    <button class="b-routes" type="button" aria-pressed="false" hidden>Routes fréquentées</button>
+    <button class="b-loupe" type="button" aria-pressed="false" hidden>Loupe radar</button>
+  </div>
+  <div class="copilote" role="status" hidden>
+    <p><b class="c-titre"></b><span class="c-detail"></span></p>
+    <button class="c-effacer" type="button">Effacer</button>
+  </div>
+  </div>
   <div class="cles">
     <p class="horloge" hidden><span>Heure rejouée</span><b aria-hidden="true"></b></p>
     <div class="frise" hidden>
       <input type="range" min="0" max="60" step="1" value="0" aria-label="Heure du relevé">
       <p class="frise-bornes"><span></span><span></span></p>
     </div>
-    <ul class="teintes">
+    <ul class="teintes t-alt">
       <li><i class="c0"></i>au-dessus de 28 000 ft</li>
       <li><i class="c1"></i>de 10 000 à 28 000 ft</li>
       <li><i class="c2"></i>sous 10 000 ft</li>
       <li class="si-nuit" hidden><i class="cn"></i>côté nuit</li>
+      <li class="si-aero" hidden><i class="ca"></i>aéroports actifs la nuit</li>
+    </ul>
+    <ul class="teintes t-co2" hidden>
+      <li><i class="k0"></i>indice sous 96 : plus sobre</li>
+      <li><i class="k1"></i>de 96 à 100</li>
+      <li><i class="k2"></i>de 100 à 104</li>
+      <li><i class="k3"></i>104 et plus : plus émetteur</li>
+      <li><i class="k4"></i>compagnie non classée</li>
     </ul>
     <div class="actions">
       <button class="temps-bouton" type="button" hidden>Rejouer les dernières 24 h</button>
@@ -431,10 +466,13 @@ canvas:focus-visible{ box-shadow:inset 0 0 0 2px #F08DBB; border-radius:10px; }
 .teintes{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:4px;
   align-items:flex-end; }
 .teintes li{ display:flex; align-items:center; gap:8px; }
-.teintes li[hidden]{ display:none; }
+.teintes li[hidden], .teintes[hidden]{ display:none; }
 .teintes i{ width:10px; height:10px; border-radius:50%; }
 .c0{ background:#F08DBB; } .c1{ background:#7DAAE3; } .c2{ background:#DDAA4E; }
 .cn{ background:#33475A; box-shadow:inset 0 0 0 1px rgba(242,244,241,.25); }
+.ca{ background:#FFD08A; box-shadow:0 0 6px 2px rgba(255,190,100,.7); }
+.k0{ background:#45C989; } .k1{ background:#A9D36B; } .k2{ background:#F2A65A; }
+.k3{ background:#EA6A3A; } .k4{ background:#56636D; }
 .actions{ display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
 button{ font:inherit; font-weight:600; color:var(--encre); cursor:pointer;
   background:rgba(14,24,33,.7); border:1px solid rgba(242,244,241,.28);
@@ -462,7 +500,42 @@ button:focus-visible, input:focus-visible{ outline:2px solid #F08DBB; outline-of
 .fiche dt{ color:var(--pale); }
 .fiche dd{ margin:0; font-variant-numeric:tabular-nums; }
 .f-note{ margin:10px 0 0; color:var(--pale); font-size:.75rem; line-height:1.45; }
-.f-fermer{ margin-top:12px; }
+.f-boutons{ display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.f-cockpit[aria-pressed="true"]{ border-color:#F08DBB; }
+/* Les couches : des interrupteurs, en haut a droite, a gauche du zoom. */
+/* Le coin en haut a droite, a gauche du zoom : les couches, puis la reponse
+   du copilote quand il y en a une. */
+.coin{ position:absolute; top:24px; right:72px; display:flex; flex-direction:column;
+  align-items:flex-end; gap:10px; max-width:calc(100% - 120px - min(40%, 30rem)); }
+.couches{ display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
+.couches button{ font-size:.8125rem; padding:7px 12px; }
+.couches button[aria-pressed="true"]{ background:rgba(242,244,241,.92); color:#0B1218;
+  border-color:transparent; }
+.ciel.suit .coin, .ciel.cockpit .zoom{ display:none; }
+.ciel.cockpit .voile{ opacity:0; }
+/* Dans le cockpit, la fiche se reduit a l'avion et a ses deux boutons. */
+.ciel.cockpit .fiche dl, .ciel.cockpit .f-note, .ciel.cockpit .temps-bouton,
+.ciel.cockpit .recentrer{ display:none; }
+.copilote{ width:min(340px, 100%); box-sizing:border-box;
+  display:flex; align-items:flex-start; gap:12px; padding:10px 12px;
+  background:rgba(8,14,20,.86); border:1px solid #2E3D49; border-left:3px solid #F08DBB;
+  border-radius:6px; font-size:.8125rem; line-height:1.45; color:var(--pale); }
+.copilote[hidden]{ display:none; }
+.copilote p{ margin:0; flex:1; }
+.copilote b{ display:block; color:var(--encre); font-weight:650; }
+.copilote button{ padding:4px 10px; font-size:.75rem; }
+/* Les prochains passages : un petit tableau des departs, en volets. */
+.passages{ margin:.9em 0 0; font-size:.8125rem; font-variant-numeric:tabular-nums; }
+.passages[hidden]{ display:none; }
+.p-titre{ margin:0 0 4px; color:var(--pale); }
+.passages ol{ list-style:none; margin:0; padding:0; display:grid; gap:3px;
+  grid-template-columns:max-content max-content max-content; column-gap:14px; }
+.passages li{ display:contents; }
+.passages li span{ padding:2px 0; }
+.p-indic{ display:inline-block; font-weight:700; font-stretch:112%; letter-spacing:.04em;
+  color:var(--encre); }
+.p-indic.claque{ animation:claque 120ms linear; }
+.p-dans{ color:#F08DBB; text-align:right; }
 .indice{ margin:0; font-size:.75rem; }
 .bulle{ position:absolute; pointer-events:none; transform:translate(14px, -50%);
   background:#0B1218; border:1px solid #2E3D49; border-radius:4px; padding:6px 10px;
@@ -496,12 +569,24 @@ button:focus-visible, input:focus-visible{ outline:2px solid #F08DBB; outline-of
   .ciel.suit .horloge, .ciel.suit .temps-bouton{ display:none; }
   .zoom{ top:16px; right:16px; }
   .ciel.suit .fiche{ right:12px; }
+  .coin{ top:52px; left:18px; right:64px; max-width:none; align-items:stretch; gap:8px; }
+  .couches{ justify-content:flex-start; }
+  .couches button{ font-size:.75rem; padding:5px 9px; }
+  .copilote{ width:auto; }
+  /* Le titre doit rester sous le globe : le tableau des passages, comme
+     la legende, ne tient que sur un grand ecran. */
+  .passages{ display:none; }
   .actions{ flex:1 1 auto; }
 }
 """
 
 JS = r"""
-const TEINTES = ['#F08DBB', '#7DAAE3', '#DDAA4E', '#8C98A2'];
+// Les teintes : quatre pour l'altitude (la derniere : inconnue), cinq pour
+// l'indice carbone (du plus sobre au plus emetteur, puis non classe).
+const TEINTES = ['#F08DBB', '#7DAAE3', '#DDAA4E', '#8C98A2',
+  '#45C989', '#A9D36B', '#F2A65A', '#EA6A3A', '#56636D'];
+const ORDRE_ALT = [3, 2, 1, 0], ORDRE_CO2 = [8, 4, 5, 6, 7];
+const teinteCarbone = (v) => (!v ? 8 : v < 96 ? 4 : v < 100 ? 5 : v < 104 ? 6 : 7);
 const BOUCLE = 18;        // secondes a l'ecran avant de revenir au releve
 const TRAINE = 1.4;       // longueur de la trainee, en secondes d'ecran
 const RELIEF = 0.06;      // 45 000 ft au-dessus du sol = 6 % du rayon (exagere ~30 fois)
@@ -575,6 +660,33 @@ function choisirVignette(jeu, rotor, taille) {
   return liste[liste.length - 1];
 }
 const HEURES_PAR_S = 0.8; // vitesse du timelapse : 24 heures en 30 secondes
+const RAYON_LOUPE = 80;   // pixels
+const TOUR_LOUPE = 2.4;   // secondes par tour du balayage
+// Le cockpit : champ de vision, et le temps y passe vingt fois plus vite que
+// le vrai (le globe, lui, rejoue a 600 fois) ; sans quoi les avions voisins
+// traverseraient la vue en une fraction de seconde.
+const CHAMP = 80 * Math.PI / 180;
+const COCKPIT_LENT = 30;
+const EXAGERATION = 5;    // les angles verticaux du cockpit, exageres
+const RT = 6371;          // rayon terrestre, km
+
+// La lueur d'un aeroport la nuit : dessinee une fois, recopiee en mode additif.
+let lueur = null;
+function preparerLueur() {
+  if (lueur) return lueur;
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const d = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  d.addColorStop(0, 'rgba(255,232,180,1)');
+  d.addColorStop(0.16, 'rgba(255,200,120,0.8)');
+  d.addColorStop(0.45, 'rgba(240,150,70,0.2)');
+  d.addColorStop(1, 'rgba(240,150,70,0)');
+  g.fillStyle = d;
+  g.fillRect(0, 0, 64, 64);
+  lueur = c;
+  return c;
+}
 const RAD = Math.PI / 180;
 const RAYON_KM = 500;
 const RHO = RAYON_KM / 6371;
@@ -623,6 +735,7 @@ const VILLES = {
 const memoire = {
   intro: false, vue: null, t: 0, enPause: null, zoom: 1, zoomVoulu: 1,
   suivi: null, camera: false, mode: 'releve', pos: 0, lecture: true,
+  carbone: false, routes: false, loupe: false, cockpit: false, regard: 0, surligne: null,
 };
 let terres = null, terresPretes = null;
 
@@ -882,11 +995,81 @@ export default function (component) {
     haut[i] = hauteur(a);
     listes[a < 0 ? 3 : a < 10000 ? 2 : a < 28000 ? 1 : 0].push(i);
   }
-  const groupes = listes.map((l) => Int32Array.from(l));
   preparerVignettes();
   const classeDe = new Uint8Array(N);
   listes.forEach((l, g) => { for (const i of l) classeDe[i] = g; });
   const classe = (altFt) => (altFt < 0 ? 3 : altFt < 10000 ? 2 : altFt < 28000 ? 1 : 0);
+  const grouper = (teintes) => TEINTES.map((_, g) => {
+    const l = [];
+    for (let i = 0; i < N; i++) if (teintes[i] === g) l.push(i);
+    return Int32Array.from(l);
+  });
+
+  // -- L'indice carbone : la teinte de chaque avion selon sa compagnie -------
+  // Celui de sa compagnie POUR sa categorie d'avion ; 0 = non classe.
+  const co2 = data.co2 && data.co2.length === N ? Uint16Array.from(data.co2) : null;
+  const aCarbone = !!co2 && co2.some((v) => v > 0);
+  const classeCo2 = new Uint8Array(N);
+  if (co2) for (let i = 0; i < N; i++) classeCo2[i] = teinteCarbone(co2[i]);
+  const groupesAlt = grouper(classeDe);
+  const groupesCo2 = aCarbone ? grouper(classeCo2) : groupesAlt;
+  let carbone = aCarbone && memoire.carbone;
+  // La teinte en cours de chaque avion, ses groupes, et l'ordre de dessin.
+  let teinte = carbone ? classeCo2 : classeDe;
+  let groupes = carbone ? groupesCo2 : groupesAlt;
+  let ordre = carbone ? ORDRE_CO2 : ORDRE_ALT;
+
+  // -- Les aeroports actifs, en vecteurs unitaires ---------------------------
+  const aero = data.aeroports && data.aeroports.lat ? data.aeroports : null;
+  const nAero = aero ? Math.min(aero.lat.length, aero.lon.length, aero.n.length) : 0;
+  const vAero = new Float32Array(nAero * 3), forceAero = new Float32Array(nAero);
+  if (nAero) {
+    const plus = Math.max(...aero.n.slice(0, nAero));
+    for (let k = 0; k < nAero; k++) {
+      vAero.set(vecteur(aero.lat[k], aero.lon[k]), k * 3);
+      forceAero[k] = Math.sqrt(aero.n[k] / plus);
+    }
+  }
+
+  // -- Les liaisons les plus frequentees : des arcs leves au-dessus du sol ---
+  // Chaque arc suit le grand cercle et monte d'autant plus que la liaison
+  // est longue ; une comete le parcourt, d'autant plus vite qu'il est court.
+  const routes = (Array.isArray(data.routes) ? data.routes : []).map((ro, k) => {
+    const A = vecteur(ro.a[0], ro.a[1]), B = vecteur(ro.b[0], ro.b[1]);
+    const om = Math.acos(Math.max(-1, Math.min(1, A[0] * B[0] + A[1] * B[1] + A[2] * B[2])));
+    return { ...ro, A, B, om, haut: Math.max(0.04, Math.min(0.28, om * 0.32)),
+      phase: (k * 0.618) % 1, duree: 2.5 + 5 * om / Math.PI, x: new Float32Array(41), y: new Float32Array(41),
+      ok: new Uint8Array(41) };
+  }).filter((ro) => ro.om > 1e-4);
+  const plusVols = routes.reduce((m, ro) => Math.max(m, ro.vols), 1);
+  let routesVues = routes.length > 0 && memoire.routes;
+  const pointRoute = (ro, u, sortie) => {
+    const so = Math.sin(ro.om) || 1;
+    const fa = Math.sin((1 - u) * ro.om) / so, fb = Math.sin(u * ro.om) / so;
+    sortie[0] = ro.A[0] * fa + ro.B[0] * fb;
+    sortie[1] = ro.A[1] * fa + ro.B[1] * fb;
+    sortie[2] = ro.A[2] * fa + ro.B[2] * fb;
+    return 1 + ro.haut * Math.sin(Math.PI * u);
+  };
+
+  // -- La loupe radar ---------------------------------------------------------
+  const finePointe = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  let loupe = finePointe && memoire.loupe;
+  let souris = null;
+
+  // -- Une reponse du copilote : ses avions et ses lieux --------------------
+  const surligne = data.surligne && Array.isArray(data.surligne.avions) ? data.surligne : null;
+  let marques = [], lieux = [];
+  if (surligne) {
+    const rang = new Map(ids.map((id, i) => [id, i]));
+    marques = surligne.avions.map((a) => rang.get(a)).filter((i) => i !== undefined);
+    lieux = (Array.isArray(surligne.points) ? surligne.points : [])
+      .filter((p) => Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+      .map(([la, lo]) => vecteur(la, lo));
+  }
+  let surligneVu = !!surligne;
+  const estMarque = new Uint8Array(N);
+  for (const i of marques) estMarque[i] = 1;
 
   // -- La ville repere : son cercle de 500 km et les avions dedans ---------
   let anneau = null, centre = null, proches = 0;
@@ -918,6 +1101,81 @@ export default function (component) {
       document.createTextNode('Dont '), nombreProche,
       document.createTextNode(' à moins de ' + RAYON_KM + ' km de ' + ici.nom + '.'));
   }
+
+  // -- Les prochains a entrer dans le cercle ---------------------------------
+  // Chaque avion dehors suit son grand cercle (cap et vitesse du releve) :
+  // p(th) = v cos th + e sin th, ou e est la direction du cap. Il entre dans
+  // le cercle quand p.c = cos(RHO), c le centre ; avec A = v.c et B = e.c,
+  // A cos th + B sin th = M cos(th - phi), d'ou l'angle d'entree.
+  const passages = [];
+  if (centre) {
+    const seuil = Math.cos(RHO);
+    for (let i = 0; i < N; i++) {
+      if (data.vit[i] <= 0) continue;
+      const p = lat0[i] * RAD, l = lon0[i] * RAD;
+      const sp = Math.sin(p), cp = Math.cos(p), sl = Math.sin(l), cl = Math.cos(l);
+      const A = cp * cl * centre[0] + cp * sl * centre[1] + sp * centre[2];
+      if (A > seuil) continue; // deja dedans
+      const e0 = -sp * cl * capN[i] - sl * capE[i];
+      const e1 = -sp * sl * capN[i] + cl * capE[i];
+      const e2 = cp * capN[i];
+      const B = e0 * centre[0] + e1 * centre[1] + e2 * centre[2];
+      const M = Math.hypot(A, B);
+      if (M <= seuil) continue; // passe a cote
+      const tour = 2 * Math.PI;
+      const th = (((Math.atan2(B, A) - Math.acos(seuil / M)) % tour) + tour) % tour;
+      const minutes = (th * RT) / (data.vit[i] * 1.852) * 60;
+      // Jusqu'au bout de la boucle du rejeu, et une heure de plus.
+      if (minutes <= (BOUCLE * acceleration) / 60 + 60) passages.push([minutes, i]);
+    }
+    passages.sort((a, b) => a[0] - b[0]);
+    // Pres d'une grande ville, un avion entre dans le cercle presque chaque
+    // minute : le tableau suivrait mal le rejeu accelere. Il ne garde que
+    // les gros porteurs (45 m d'envergure et plus) quand il y en a assez.
+    const gros = passages.filter(([, i]) => env[i] >= 450);
+    if (gros.length >= 4) { passages.length = 0; passages.push(...gros); passages.gros = true; }
+  }
+  const blocPassages = $('.passages');
+  const listePassages = blocPassages.querySelector('ol');
+  if (passages.length) {
+    blocPassages.querySelector('.p-titre').textContent = passages.gros
+      ? 'Les prochains gros porteurs à entrer dans le cercle, d\'après leur cap :'
+      : 'Les prochains à entrer dans le cercle, d\'après leur cap :';
+  }
+  let passagesAffiches = '';
+  const majPassages = () => {
+    if (!passages.length || mode === 'temps') return;
+    const ecoule = (t * acceleration) / 60;
+    const lignes = [];
+    for (const [minutes, i] of passages) {
+      if (minutes <= ecoule) continue;
+      lignes.push([data.ind[i] || ids[i].toUpperCase(),
+        (data.typ && data.typ[i] ? data.typ[i] + ', ' : '') +
+          (data.alt[i] >= 0 ? formater(data.alt[i]) + ' ft' : 'altitude inconnue'),
+        'dans ' + Math.ceil(minutes - ecoule) + ' min']);
+      if (lignes.length === 4) break;
+    }
+    const cle = lignes.map((l) => l.join('|')).join('/');
+    if (cle === passagesAffiches) return;
+    passagesAffiches = cle;
+    blocPassages.hidden = !lignes.length;
+    const avant = [...listePassages.children].map((li) => li.firstChild && li.firstChild.textContent);
+    listePassages.replaceChildren(...lignes.map(([indic, alt, dans], k) => {
+      const li = document.createElement('li');
+      const a = document.createElement('span');
+      a.className = 'p-indic';
+      a.textContent = indic;
+      // Un nouvel avion dans la ligne : le volet claque.
+      if (!calme && avant[k] !== undefined && avant[k] !== indic) a.classList.add('claque');
+      const b = document.createElement('span');
+      b.textContent = alt;
+      const c = document.createElement('span');
+      c.className = 'p-dans';
+      c.textContent = dans;
+      li.append(a, b, c);
+      return li;
+    }));
+  };
 
   // -- Le timelapse : les releves horaires des dernieres 24 heures ---------
   // Un avion sur six, le meme d'une heure a l'autre (tire au sort sur son
@@ -994,6 +1252,45 @@ export default function (component) {
   const premiere = !memoire.intro;
   memoire.intro = true;
   if (!volets.dataset.n) poserVolets(data.n, premiere);
+
+  // Une nouvelle reponse du copilote : le globe tourne vers elle, et
+  // s'approche d'autant plus qu'elle est ramassee (le centre de ses avions
+  // et de ses lieux, l'ecart le plus grand a ce centre).
+  const bandeau = $('.copilote');
+  if (surligne) {
+    const reperes = [...marques.map((i) => vecteur(lat0[i], lon0[i])), ...lieux];
+    const cle = String(surligne.titre) + '|' + surligne.avions.length + '|' + lieux.length;
+    if (reperes.length && memoire.surligne !== cle) {
+      const m = [0, 0, 0];
+      for (const v of reperes) { m[0] += v[0]; m[1] += v[1]; m[2] += v[2]; }
+      const nm = Math.hypot(m[0], m[1], m[2]);
+      if (nm > 1e-6) {
+        const c = [m[0] / nm, m[1] / nm, m[2] / nm];
+        let ouvert = 0;
+        for (const v of reperes) ouvert = Math.max(ouvert, Math.acos(Math.min(1, v[0] * c[0] + v[1] * c[1] + v[2] * c[2])));
+        const z = ouvert > 1.1 ? 1 : Math.max(1, Math.min(5, 0.75 / Math.sin(Math.max(ouvert, 0.03))));
+        const versLat = Math.asin(c[2]) / RAD, versLon = Math.atan2(c[1], c[0]) / RAD;
+        if (trajet && trajet.entree) majProche(proches);
+        trajet = { de: { lon: vue.lon, lat: vue.lat, zoom }, vers: { lon: versLon, lat: borner(versLat), zoom: z },
+          debut: null, duree: calme ? 1 : 2200, entree: false };
+        memoire.zoomVoulu = z;
+        memoire.camera = false;
+        choisi = -1;
+        memoire.suivi = null;
+        deplace();
+      }
+    }
+    memoire.surligne = cle;
+    const n = marques.length;
+    bandeau.querySelector('.c-titre').textContent = 'Copilote : « ' + surligne.titre + ' »';
+    const parties = [];
+    if (surligne.avions.length) {
+      parties.push(n ? formater(n) + (n > 1 ? ' avions surlignés, en vol au dernier relevé' : ' avion surligné, en vol au dernier relevé')
+        : 'aucun de ses avions n\'est en vol au dernier relevé');
+    }
+    if (lieux.length) parties.push(formater(lieux.length) + (lieux.length > 1 ? ' lieux marqués' : ' lieu marqué'));
+    bandeau.querySelector('.c-detail').textContent = parties.join(', ') + '.';
+  }
 
   let points = terresPretes ? terresPretes.points : null;
   let cotes = terresPretes ? terresPretes.cotes : null;
@@ -1123,6 +1420,26 @@ export default function (component) {
       ctx.fillStyle = 'rgba(232,182,92,0.6)'; ctx.fill(aube);
       ctx.fillStyle = 'rgba(150,172,192,0.55)'; ctx.fill(nuit);
     }
+    // Les aeroports actifs s'allument cote nuit, comme des villes : plus
+    // vifs quand le trafic est dense, et seulement une fois le soleil couche.
+    if (s && nAero) {
+      const img = preparerLueur();
+      ctx.globalCompositeOperation = 'lighter';
+      for (let k = 0; k < nAero; k++) {
+        const X = vAero[k * 3], Y = vAero[k * 3 + 1], Z = vAero[k * 3 + 2];
+        if (X * b[6] + Y * b[7] + Z * b[8] <= 0.03) continue;
+        const nuit = Math.min(1, (-(X * s[0] + Y * s[1] + Z * s[2]) - 0.02) / 0.12);
+        if (nuit <= 0) continue;
+        const f = forceAero[k];
+        const taille = r * (0.008 + 0.028 * f);
+        ctx.globalAlpha = nuit * (0.3 + 0.7 * f);
+        const x = cx + (X * b[0] + Y * b[1] + Z * b[2]) * r;
+        const y = cy - (X * b[3] + Y * b[4] + Z * b[5]) * r;
+        ctx.drawImage(img, x - taille, y - taille, taille * 2, taille * 2);
+      }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+    }
     ctx.strokeStyle = 'rgba(242,244,241,0.12)';
     ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); ctx.stroke();
@@ -1151,8 +1468,10 @@ export default function (component) {
     }
     ctx.lineCap = 'round';
     ctx.lineWidth = 1;
-    ctx.globalAlpha = 0.45;
-    for (let g = 3; g >= 0; g--) {
+    // Une reponse du copilote a l'ecran : les autres avions s'effacent.
+    const attenue = surligneVu && marques.length ? 0.3 : 1;
+    ctx.globalAlpha = 0.45 * attenue;
+    for (const g of ordre) {
       ctx.strokeStyle = TEINTES[g];
       ctx.beginPath();
       for (const i of groupes[g]) {
@@ -1167,7 +1486,7 @@ export default function (component) {
     // Les silhouettes sont des VIGNETTES dessinees une fois (voir vignettes),
     // recopiees tournees : remplir des milliers de petits polygones lisses
     // coutait 100 ms par image au navigateur, recopier une image presque rien.
-    ctx.globalAlpha = 0.95;
+    ctx.globalAlpha = 0.95 * attenue;
     const tete = Math.max(1.4, r / 260);
     const parDm = r / ECHELLE / 10;
     const M = 40;
@@ -1201,11 +1520,11 @@ export default function (component) {
       if ((e < 0 ? -e : e) <= seuil) petits.push(i); else grands.push(i);
     }
     // Les points d'abord, les silhouettes par-dessus.
-    for (let g = 3; g >= 0; g--) {
+    for (const g of ordre) {
       ctx.fillStyle = TEINTES[g];
       ctx.beginPath();
       for (const i of petits) {
-        if (classeDe[i] !== g) continue;
+        if (teinte[i] !== g) continue;
         const e = env[i];
         const c = e === 0 ? tete : Math.max(1.4, Math.abs(e) * parDm * 0.6), m = c / 2;
         ctx.rect(sx[i] - m, sy[i] - m, c, c);
@@ -1217,7 +1536,7 @@ export default function (component) {
       const ae = e < 0 ? -e : e;
       const taille = ae * parDm;
       const x = sx[i], y = sy[i];
-      const v = choisirVignette(vignettes[classeDe[i]], e < 0, taille);
+      const v = choisirVignette(vignettes[teinte[i]], e < 0, taille);
       const k = taille / v.taille * dpr;
       if (e < 0) {
         ctx.setTransform(k, 0, 0, k, dpr * x, dpr * y);
@@ -1243,6 +1562,299 @@ export default function (component) {
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;
+    if (surligneVu && marques.length) rendreMarques();
+  };
+
+  // -- Les avions et les lieux d'une reponse du copilote ---------------------
+  const rendreMarques = () => {
+    ctx.save();
+    for (const i of marques) {
+      if (!vu[i]) continue;
+      ctx.fillStyle = TEINTES[teinte[i]];
+      ctx.beginPath(); ctx.arc(sx[i], sy[i], 2.6, 0, 2 * Math.PI); ctx.fill();
+      ctx.strokeStyle = 'rgba(6,11,16,0.85)';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.arc(sx[i], sy[i], 7, 0, 2 * Math.PI); ctx.stroke();
+      ctx.strokeStyle = '#F2F4F1';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+  const rendreLieux = (b, r) => {
+    if (!surligneVu || !lieux.length) return;
+    ctx.save();
+    for (const [X, Y, Z] of lieux) {
+      if (X * b[6] + Y * b[7] + Z * b[8] <= 0) continue;
+      const x = cx + (X * b[0] + Y * b[1] + Z * b[2]) * r;
+      const y = cy - (X * b[3] + Y * b[4] + Z * b[5]) * r;
+      ctx.fillStyle = '#F08DBB';
+      ctx.strokeStyle = 'rgba(6,11,16,0.9)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x, y - 6); ctx.lineTo(x + 5, y); ctx.lineTo(x, y + 6); ctx.lineTo(x - 5, y);
+      ctx.closePath(); ctx.stroke(); ctx.fill();
+    }
+    ctx.restore();
+  };
+
+  // -- Les liaisons les plus frequentees --------------------------------------
+  let tc = 0; // l'horloge des cometes et du balayage de la loupe
+  const q = [0, 0, 0];
+  const rendreRoutes = (b, r) => {
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const ro of routes) {
+      // L'arc, en 40 segments, a son altitude ; cache derriere le globe.
+      const trace = new Path2D();
+      let ouvert = false;
+      for (let k = 0; k <= 40; k++) {
+        const rho = pointRoute(ro, k / 40, q);
+        const x = (q[0] * b[0] + q[1] * b[1] + q[2] * b[2]) * rho;
+        const y = (q[0] * b[3] + q[1] * b[4] + q[2] * b[5]) * rho;
+        const ok = !(q[0] * b[6] + q[1] * b[7] + q[2] * b[8] < 0 && x * x + y * y < 1);
+        ro.ok[k] = ok ? 1 : 0;
+        ro.x[k] = cx + x * r; ro.y[k] = cy - y * r;
+        if (!ok) { ouvert = false; continue; }
+        if (ouvert) trace.lineTo(ro.x[k], ro.y[k]); else { trace.moveTo(ro.x[k], ro.y[k]); ouvert = true; }
+      }
+      const f = ro.vols / plusVols;
+      ctx.strokeStyle = 'rgba(6,11,16,0.6)';
+      ctx.lineWidth = 2.5 + 2.5 * f;
+      ctx.stroke(trace);
+      ctx.strokeStyle = 'rgba(255,217,160,' + (0.45 + 0.4 * f) + ')';
+      ctx.lineWidth = 0.8 + 2 * f;
+      ctx.stroke(trace);
+      // La comete : une tete claire et une queue qui s'efface.
+      const u = (tc / ro.duree + ro.phase) % 1;
+      for (let j = 8; j >= 0; j--) {
+        const v = u - j * 0.012;
+        if (v < 0) continue;
+        const rho = pointRoute(ro, v, q);
+        if (q[0] * b[6] + q[1] * b[7] + q[2] * b[8] < 0) {
+          const x = (q[0] * b[0] + q[1] * b[1] + q[2] * b[2]) * rho, y = (q[0] * b[3] + q[1] * b[4] + q[2] * b[5]) * rho;
+          if (x * x + y * y < 1) continue;
+        }
+        const x = cx + (q[0] * b[0] + q[1] * b[1] + q[2] * b[2]) * rho * r;
+        const y = cy - (q[0] * b[3] + q[1] * b[4] + q[2] * b[5]) * rho * r;
+        ctx.globalAlpha = j ? 0.5 * (1 - j / 9) : 1;
+        ctx.fillStyle = j ? '#FFD9A0' : '#FFFFFF';
+        ctx.beginPath(); ctx.arc(x, y, j ? 1.8 * (1 - j / 12) : 2.4, 0, 2 * Math.PI); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  };
+  const routeProche = (x, y, rayon) => {
+    let meilleur = null, d2 = rayon * rayon;
+    for (const ro of routes) {
+      for (let k = 0; k <= 40; k++) {
+        if (!ro.ok[k]) continue;
+        const dx = ro.x[k] - x, dy = ro.y[k] - y;
+        const d = dx * dx + dy * dy;
+        if (d < d2) { d2 = d; meilleur = ro; }
+      }
+    }
+    return meilleur;
+  };
+
+  // -- La loupe radar : les indicatifs sous le curseur ----------------------
+  const rendreLoupe = () => {
+    if (!loupe || !souris || mode === 'temps') return;
+    const { x, y } = souris;
+    const RL = RAYON_LOUPE;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(x, y, RL, 0, 2 * Math.PI);
+    ctx.fillStyle = 'rgba(4,14,12,0.42)';
+    ctx.fill();
+    ctx.save();
+    ctx.clip();
+    // Le balayage : un secteur qui tourne et laisse une trace.
+    const angle = ((tc / TOUR_LOUPE) % 1) * 2 * Math.PI;
+    for (let k = 0; k < 14; k++) {
+      ctx.fillStyle = 'rgba(110,230,160,' + (0.22 * (1 - k / 14)) + ')';
+      ctx.beginPath(); ctx.moveTo(x, y);
+      ctx.arc(x, y, RL, angle - (k + 1) * 0.06, angle - k * 0.06);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(110,230,160,0.2)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(x, y, RL / 3, 0, 2 * Math.PI); ctx.moveTo(x + RL * 2 / 3, y); ctx.arc(x, y, RL * 2 / 3, 0, 2 * Math.PI);
+    ctx.moveTo(x - RL, y); ctx.lineTo(x + RL, y); ctx.moveTo(x, y - RL); ctx.lineTo(x, y + RL);
+    ctx.stroke();
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(110,230,160,0.75)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(x, y, RL, 0, 2 * Math.PI); ctx.stroke();
+    // Les avions dedans, du plus proche au plus loin du centre ; chacun
+    // s'allume quand le balayage passe sur lui.
+    const dedans = [];
+    for (let i = 0; i < N; i++) {
+      if (!vu[i]) continue;
+      const dx = sx[i] - x, dy = sy[i] - y;
+      const d = dx * dx + dy * dy;
+      if (d < RL * RL) dedans.push([d, i]);
+    }
+    dedans.sort((a, b2) => a[0] - b2[0]);
+    ctx.font = '600 11px Archivo, sans-serif';
+    ctx.textBaseline = 'middle';
+    // Les etiquettes ne se chevauchent pas : du centre vers le bord, chacune
+    // prend sa place si elle est libre, jusqu'a dix.
+    const places = [];
+    const libre = (x0, y0, w0) => places.every(([a, b2, w]) => x0 + w0 < a || a + w < x0 || Math.abs(y0 - b2) >= 15);
+    dedans.forEach(([, i]) => {
+      const a = Math.atan2(sy[i] - y, sx[i] - x);
+      const depuis = ((((angle - a) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) / (2 * Math.PI);
+      const eclat = 0.35 + 0.65 * Math.pow(1 - depuis, 3);
+      ctx.globalAlpha = eclat;
+      ctx.fillStyle = '#7EE6A8';
+      ctx.fillRect(sx[i] - 1.5, sy[i] - 1.5, 3, 3);
+      if (places.length < 10) {
+        const texte = (data.ind[i] || ids[i].toUpperCase()) +
+          (data.alt[i] >= 0 ? '  FL' + String(Math.round(data.alt[i] / 100)).padStart(3, '0') : '');
+        const w = ctx.measureText(texte).width;
+        if (!libre(sx[i] + 6, sy[i], w + 6)) return;
+        places.push([sx[i] + 6, sy[i], w + 6]);
+        ctx.globalAlpha = Math.max(0.6, eclat);
+        ctx.strokeStyle = '#7EE6A8';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.arc(sx[i], sy[i], 4, 0, 2 * Math.PI); ctx.stroke();
+        ctx.fillStyle = 'rgba(6,11,16,0.75)';
+        ctx.fillRect(sx[i] + 6, sy[i] - 7, w + 6, 14);
+        ctx.fillStyle = '#CFF5DD';
+        ctx.fillText(texte, sx[i] + 9, sy[i]);
+      }
+    });
+    ctx.globalAlpha = 1;
+    const compte = dedans.length ? formater(dedans.length) + (dedans.length > 1 ? ' avions' : ' avion') : 'aucun avion';
+    ctx.font = '600 12px Archivo, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#CFF5DD';
+    ctx.shadowColor = 'rgba(6,11,16,0.95)';
+    ctx.shadowBlur = 4;
+    ctx.fillText(compte, x, y + RL + 12);
+    ctx.restore();
+  };
+
+  // -- La vue du cockpit -----------------------------------------------------
+  // Depuis l'avion suivi, a son altitude, face a son cap : les autres avions
+  // la ou on les verrait, au-dessus ou au-dessous de l'horizon. Geometrie
+  // exacte (courbure comprise) ; seuls les angles verticaux sont exageres,
+  // sans quoi tout le trafic tiendrait dans une bande de quelques pixels.
+  let regard = memoire.regard || 0; // degres, a droite du cap
+  const rendreCockpit = () => {
+    const i = choisi;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const h1 = Math.max(data.alt[i], 0) * 0.0003048;
+    const p = lat[i] * RAD, l = lon[i] * RAD;
+    const sp = Math.sin(p), cp = Math.cos(p), sl = Math.sin(l), cl = Math.cos(l);
+    const V = [cp * cl, cp * sl, sp];
+    const No = [-sp * cl, -sp * sl, cp], Es = [-sl, cl, 0];
+    const cap = Math.atan2(capE[i], capN[i]) + regard * RAD;
+    const parRad = W / CHAMP;
+    const creux = Math.acos(RT / (RT + h1));
+    const yH = H * 0.6;
+    const hauteurEcran = (eps) => yH - (eps + creux) * parRad * EXAGERATION;
+    // Le ciel et le sol, selon la hauteur du soleil au-dessus de l'avion.
+    const quand = instant();
+    const s = quand ? soleil(quand) : null;
+    const jourF = s ? Math.max(0, Math.min(1, ((V[0] * s[0] + V[1] * s[1] + V[2] * s[2]) + 0.08) / 0.2)) : 1;
+    const mel = (a, b2) => a.map((v, k) => Math.round(v + (b2[k] - v) * jourF)).join(',');
+    const ciel = ctx.createLinearGradient(0, 0, 0, yH);
+    ciel.addColorStop(0, 'rgb(' + mel([5, 9, 15], [24, 62, 104]) + ')');
+    ciel.addColorStop(1, 'rgb(' + mel([22, 38, 54], [150, 186, 212]) + ')');
+    ctx.fillStyle = ciel;
+    ctx.fillRect(0, 0, W, yH);
+    const sol = ctx.createLinearGradient(0, yH, 0, H);
+    sol.addColorStop(0, 'rgb(' + mel([16, 26, 34], [70, 88, 96]) + ')');
+    sol.addColorStop(1, 'rgb(' + mel([4, 8, 12], [26, 38, 46]) + ')');
+    ctx.fillStyle = sol;
+    ctx.fillRect(0, yH, W, H - yH);
+    ctx.strokeStyle = 'rgba(242,244,241,0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, yH); ctx.lineTo(W, yH); ctx.stroke();
+    // Le bandeau des caps, en haut.
+    ctx.font = '600 12px Archivo, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    const capDeg = cap / RAD;
+    for (let d = Math.ceil((capDeg - 50) / 10) * 10; d <= capDeg + 50; d += 10) {
+      const x = W / 2 + ecart(capDeg, d) * RAD * parRad;
+      const n = ((d % 360) + 360) % 360;
+      ctx.strokeStyle = 'rgba(242,244,241,0.5)';
+      ctx.beginPath(); ctx.moveTo(x, 18); ctx.lineTo(x, n % 30 ? 24 : 30); ctx.stroke();
+      if (n % 30 === 0) {
+        ctx.fillStyle = '#F2F4F1';
+        ctx.fillText({ 0: 'N', 90: 'E', 180: 'S', 270: 'O' }[n] || String(n).padStart(3, '0'), x, 34);
+      }
+    }
+    ctx.fillStyle = '#F08DBB';
+    ctx.beginPath(); ctx.moveTo(W / 2, 14); ctx.lineTo(W / 2 - 5, 6); ctx.lineTo(W / 2 + 5, 6); ctx.fill();
+    // Les autres avions, du plus loin au plus proche.
+    const vus = [];
+    const portee = creux + Math.acos(RT / (RT + 14));
+    const cosPortee = Math.cos(portee);
+    for (let j = 0; j < N; j++) {
+      if (j === i) continue;
+      const pj = lat[j] * RAD, lj = lon[j] * RAD, cpj = Math.cos(pj);
+      const T0 = cpj * Math.cos(lj), T1 = cpj * Math.sin(lj), T2 = Math.sin(pj);
+      const d = T0 * V[0] + T1 * V[1] + T2 * V[2];
+      if (d < cosPortee) continue;
+      const th = Math.acos(Math.min(1, d));
+      const h2 = Math.max(data.alt[j], 0) * 0.0003048;
+      if (th > creux + Math.acos(RT / (RT + h2))) continue; // sous l'horizon
+      const az = Math.atan2(T0 * Es[0] + T1 * Es[1] + T2 * Es[2], T0 * No[0] + T1 * No[1] + T2 * No[2]);
+      const al = ecart(cap / RAD, az / RAD) * RAD;
+      if (Math.abs(al) > CHAMP / 2 + 0.05) continue;
+      const hor = (RT + h2) * Math.sin(th), ver = (RT + h2) * Math.cos(th) - (RT + h1);
+      const dist = Math.hypot(hor, ver);
+      vus.push([dist, W / 2 + al * parRad, hauteurEcran(Math.atan2(ver, hor)), j, h2 - h1]);
+    }
+    vus.sort((a, b2) => b2[0] - a[0]);
+    const pres = vus.slice(-8);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (const [dist, x, y, j] of vus) {
+      const envM = Math.abs(env[j]) / 10 || 30;
+      const taille = Math.max(1.6, Math.min(18, envM / 1000 / Math.max(dist, 1) * parRad * 30));
+      ctx.globalAlpha = Math.max(0.35, 1 - dist / 900);
+      ctx.strokeStyle = ctx.fillStyle = TEINTES[teinte[j]];
+      ctx.lineWidth = Math.max(1, taille / 6);
+      ctx.beginPath(); ctx.moveTo(x - taille, y); ctx.lineTo(x + taille, y); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x, y, Math.max(1.2, taille / 4), 0, 2 * Math.PI); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    ctx.font = '600 11px Archivo, sans-serif';
+    for (const [dist, x, y, j, dh] of pres) {
+      const pieds = Math.round(dh / 0.0003048 / 100) * 100;
+      const texte = (data.ind[j] || ids[j].toUpperCase()) + '  ' + formater(Math.round(dist)) + ' km, ' +
+        (pieds >= 0 ? '+' : '−') + formater(Math.abs(pieds)) + ' ft';
+      ctx.fillStyle = 'rgba(6,11,16,0.7)';
+      const w = ctx.measureText(texte).width;
+      // Au bord droit, l'etiquette passe a gauche de l'avion.
+      const gx = x + w + 24 > W ? x - w - 16 : x + 8;
+      ctx.fillRect(gx, y - 15, w + 8, 15);
+      ctx.fillStyle = '#F2F4F1';
+      ctx.fillText(texte, gx + 4, y - 7.5);
+    }
+    // La legende, en bas a gauche.
+    ctx.font = '600 15px Archivo, sans-serif';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#F2F4F1';
+    ctx.shadowColor = 'rgba(6,11,16,0.9)';
+    ctx.shadowBlur = 6;
+    const bas = W < 760 ? H * 0.6 + 34 : H - 88;
+    ctx.fillText('Depuis ' + (data.ind[i] || ids[i].toUpperCase()) + ', à ' + formater(data.alt[i]) + ' ft, cap ' +
+      String(Math.round(((capDeg % 360) + 360) % 360)).padStart(3, '0') + '°', 24, bas);
+    ctx.font = '13px Archivo, sans-serif';
+    ctx.fillStyle = '#A9B4BC';
+    ctx.fillText(formater(vus.length) + (vus.length > 1 ? ' avions' : ' avion') +
+      ' au-dessus de l\'horizon dans ce champ de ' + Math.round(CHAMP / RAD) + '°.', 24, bas + 20);
+    ctx.fillText('Hauteurs exagérées cinq fois, temps accéléré vingt fois.', 24, bas + 38);
+    ctx.fillText('Glissez ou utilisez les flèches pour regarder ailleurs.', 24, bas + 56);
+    ctx.shadowBlur = 0;
   };
 
   // -- Les avions du timelapse, entre deux relevés horaires -----------------
@@ -1407,7 +2019,9 @@ export default function (component) {
     }
     return data.t ? data.t + t * acceleration : null;
   };
+  let cockpit = !!memoire.cockpit && choisi >= 0;
   const rendre = () => {
+    if (cockpit) { rendreCockpit(); return; }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     const r = R * zoom;
@@ -1415,10 +2029,13 @@ export default function (component) {
     const quand = instant();
     const s = quand ? soleil(quand) : null;
     fond(b, s, r);
+    if (routesVues) rendreRoutes(b, r);
     if (mode === 'temps') rendreTemps(b, r);
     else rendreReleve(b, r);
+    rendreLieux(b, r);
     rendreAnneau(b, r);
     if (mode !== 'temps' && choisi >= 0) rendreSuivi(b, r);
+    rendreLoupe();
   };
 
   // -- Horloge, frise et titre du timelapse ---------------------------------
@@ -1450,7 +2067,16 @@ export default function (component) {
       'à une hauteur qui dit son altitude. Sa taille est celle de son envergure, exagérée, ' +
       'la même échelle pour tous';
     texte += data.t ? ', et la nuit avance avec l\'heure rejouée.' : '.';
-    if (ici.nom) {
+    if (carbone) {
+      texte += ' Couleur : l\'indice carbone de la compagnie pour ce type d\'avion. 100 est la ' +
+        'moyenne de sa catégorie à distance égale ; 90, 10 % de CO₂ en moins par siège-kilomètre.';
+    }
+    if (routesVues) {
+      texte += ' Les arcs relient les ' + routes.length + ' liaisons les plus fréquentées des 7 ' +
+        'derniers jours, les deux sens confondus ; leur épaisseur suit le nombre de vols.';
+    }
+    // Une couche explique ses couleurs ; la ville repere cede la place.
+    if (ici.nom && !carbone && !routesVues) {
       texte += ' Le globe s\'ouvre au-dessus de ' + ici.nom + ', la ville repère de votre ' +
         'fuseau horaire : votre navigateur le connaît, rien n\'est envoyé.';
     }
@@ -1475,7 +2101,12 @@ export default function (component) {
       : mode === 'attente' ? 'Chargement des 24 heures…' : 'Rejouer les dernières 24 h';
     horloge.hidden = mode === 'temps' ? false : !data.t;
     $('.si-nuit').hidden = !data.t && mode !== 'temps';
+    $('.si-aero').hidden = !nAero || (!data.t && mode !== 'temps');
     proche.hidden = mode === 'temps' || !ici.nom;
+    blocPassages.hidden = mode === 'temps' || !passages.length;
+    passagesAffiches = null;
+    if (mode === 'temps' && cockpit) basculerCockpit(false);
+    majCouches();
     $('.legende').textContent = mode === 'temps' ? LEGENDE_TEMPS : LEGENDE_RELEVE();
     if (mode === 'temps') {
       curseur.max = String((temps.K - 1) * 60);
@@ -1509,6 +2140,7 @@ export default function (component) {
     const visible = choisi >= 0 && mode !== 'temps';
     fiche.hidden = !visible;
     racine.classList.toggle('suit', visible);
+    majCockpit();
     if (!visible) { ficheAffichee = null; return; }
     const infos = ficheDe(choisi);
     const cle = ids[choisi] + (infos ? '+' : '');
@@ -1545,6 +2177,7 @@ export default function (component) {
     const alt = data.alt[choisi];
     const e = env[choisi];
     if (e) lignes.push(ligne(e > 0 ? 'Envergure' : 'Rotor', String(Math.abs(e) / 10).replace('.', ',') + ' m'));
+    if (co2 && co2[choisi] > 0) lignes.push(ligne('Indice carbone', co2[choisi] + ' (100 : moyenne)'));
     lignes.push(ligne('Altitude', alt >= 0 ? formater(alt) + ' ft' : 'inconnue'));
     lignes.push(ligne('Vitesse', data.vit[choisi] + ' kt'));
     lignes.push(ligne('Cap', data.cap[choisi] + '°'));
@@ -1571,6 +2204,56 @@ export default function (component) {
     if (i >= 0 && !ficheDe(i) && setStateValue) setStateValue('suivi', ids[i]);
     if (i >= 0) deplace();
     sale = true;
+  };
+
+  // -- Les couches et le cockpit ---------------------------------------------
+  const boutonCarbone = $('.b-carbone'), boutonRoutes = $('.b-routes'), boutonLoupe = $('.b-loupe');
+  const boutonCockpit = fiche.querySelector('.f-cockpit');
+  const majCouches = () => {
+    const co2Vu = carbone && mode !== 'temps';
+    teinte = co2Vu ? classeCo2 : classeDe;
+    groupes = co2Vu ? groupesCo2 : groupesAlt;
+    ordre = co2Vu ? ORDRE_CO2 : ORDRE_ALT;
+    $('.t-alt').hidden = co2Vu;
+    $('.t-co2').hidden = !co2Vu;
+    boutonCarbone.hidden = !aCarbone || mode === 'temps';
+    boutonCarbone.setAttribute('aria-pressed', String(carbone));
+    boutonRoutes.hidden = !routes.length;
+    boutonRoutes.setAttribute('aria-pressed', String(routesVues));
+    boutonLoupe.hidden = !finePointe || mode === 'temps';
+    boutonLoupe.setAttribute('aria-pressed', String(loupe));
+    bandeau.hidden = !surligneVu;
+    $('.legende').textContent = mode === 'temps' ? LEGENDE_TEMPS : LEGENDE_RELEVE();
+    memoire.carbone = carbone;
+    memoire.routes = routesVues;
+    memoire.loupe = loupe;
+    sale = true;
+  };
+  const majCockpit = () => {
+    const possible = choisi >= 0 && mode !== 'temps' && data.alt[choisi] >= 0;
+    if (!possible) cockpit = false;
+    boutonCockpit.hidden = !possible;
+    boutonCockpit.setAttribute('aria-pressed', String(cockpit));
+    boutonCockpit.textContent = cockpit ? 'Revenir au globe' : 'Vue du cockpit';
+    racine.classList.toggle('cockpit', cockpit);
+    memoire.cockpit = cockpit;
+    sale = true;
+  };
+  const basculerCockpit = (etat) => {
+    cockpit = typeof etat === 'boolean' ? etat : !cockpit;
+    regard = 0;
+    bulle.hidden = true;
+    majCockpit();
+  };
+  const clicCockpit = () => basculerCockpit();
+  const basculerCarbone = () => { carbone = !carbone; majCouches(); };
+  const basculerRoutes = () => { routesVues = !routesVues; majCouches(); };
+  const basculerLoupe = () => { loupe = !loupe; if (!loupe) souris = null; majCouches(); };
+  const effacerSurligne = () => {
+    surligneVu = false;
+    majCouches();
+    // Python oublie la reponse : le prochain rendu n'en a plus.
+    if (setStateValue) setStateValue('surligne_efface', Date.now());
   };
 
   // -- Animation ------------------------------------------------------------
@@ -1634,8 +2317,13 @@ export default function (component) {
         if (pos > temps.K - 1) pos = 0;
         sale = true;
       }
-    } else if (!enPause) { avancer(dt); sale = true; }
-    if (sale) { rendre(); majHorloge(); sale = false; }
+    } else if (!enPause) { avancer(cockpit ? dt / COCKPIT_LENT : dt); sale = true; }
+    if (!calme) {
+      tc += dt;
+      // Les cometes des routes et le balayage de la loupe tournent toujours.
+      if ((routesVues && !cockpit) || (loupe && souris)) sale = true;
+    }
+    if (sale) { rendre(); majHorloge(); majPassages(); sale = false; }
   };
 
   const cles = $('.cles');
@@ -1738,27 +2426,42 @@ export default function (component) {
   };
 
   // Survol : l'avion le plus proche, a dix pixels pres.
-  const survol = (x, y) => {
-    const i = mode === 'temps' ? -1 : plusProche(x, y, 10);
-    if (i < 0) { bulle.hidden = true; return; }
-    const titre = document.createElement('b');
-    titre.textContent = data.ind[i] || 'Indicatif inconnu';
-    const alt = data.alt[i];
-    const typ = data.typ ? data.typ[i] : '';
-    const detail = document.createTextNode((typ ? typ + ', ' : '') +
-      (alt >= 0 ? formater(alt) + ' ft' : 'altitude inconnue') + ', ' + data.vit[i] + ' kt');
-    const aide = document.createElement('small');
-    aide.textContent = i === choisi ? 'Avion suivi' : 'Cliquez pour le suivre';
-    bulle.replaceChildren(titre, detail, aide);
+  const poserBulle = (x, y, ...enfants) => {
+    bulle.replaceChildren(...enfants);
     bulle.classList.toggle('gauche', x > W - 200);
     bulle.style.left = x + 'px';
     bulle.style.top = y + 'px';
     bulle.hidden = false;
   };
+  const survol = (x, y) => {
+    // La loupe dit deja tout ; le cockpit n'a pas de survol.
+    if (cockpit || (loupe && souris)) { bulle.hidden = true; return; }
+    // Tout pres d'un arc, l'arc l'emporte sur les avions qui le longent.
+    const surArc = routesVues ? routeProche(x, y, 4) : null;
+    const i = mode === 'temps' || surArc ? -1 : plusProche(x, y, 10);
+    if (i < 0) {
+      const ro = surArc || (routesVues ? routeProche(x, y, 7) : null);
+      if (!ro) { bulle.hidden = true; return; }
+      const titre = document.createElement('b');
+      titre.textContent = ro.de + ' – ' + ro.vers;
+      poserBulle(x, y, titre, document.createTextNode(formater(ro.vols) + ' vols en 7 jours, dans les deux sens'));
+      return;
+    }
+    const titre = document.createElement('b');
+    titre.textContent = data.ind[i] || 'Indicatif inconnu';
+    const alt = data.alt[i];
+    const typ = data.typ ? data.typ[i] : '';
+    let texte = (typ ? typ + ', ' : '') +
+      (alt >= 0 ? formater(alt) + ' ft' : 'altitude inconnue') + ', ' + data.vit[i] + ' kt';
+    if (carbone) texte += co2[i] ? ', indice carbone ' + co2[i] : ', compagnie non classée';
+    const aide = document.createElement('small');
+    aide.textContent = i === choisi ? 'Avion suivi' : 'Cliquez pour le suivre';
+    poserBulle(x, y, titre, document.createTextNode(texte), aide);
+  };
 
   const appui = (e) => {
     const [x, y] = local(e);
-    if (!surGlobe(x, y)) return;
+    if (!cockpit && !surGlobe(x, y)) return;
     interrompre();
     glisse = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, tire: false };
     elan.lon = elan.lat = 0;
@@ -1768,8 +2471,23 @@ export default function (component) {
   const bouge = (e) => {
     if (!glisse) {
       const [x, y] = local(e);
-      toile.style.cursor = surGlobe(x, y) ? 'grab' : 'default';
+      const dessus = cockpit || surGlobe(x, y);
+      toile.style.cursor = dessus ? 'grab' : 'default';
+      if (loupe && !cockpit) {
+        souris = dessus && e.pointerType === 'mouse' ? { x, y } : null;
+        sale = true;
+      }
       survol(x, y);
+      return;
+    }
+    if (cockpit) {
+      // Dans le cockpit, glisser tourne la tete.
+      const dx = e.clientX - glisse.x;
+      glisse.x = e.clientX; glisse.y = e.clientY;
+      if (!glisse.tire && Math.abs(e.clientX - glisse.x0) < 5) return;
+      glisse.tire = true;
+      regard = ecart(0, regard - (dx * CHAMP) / W / RAD);
+      sale = true;
       return;
     }
     if (!glisse.tire && Math.hypot(e.clientX - glisse.x0, e.clientY - glisse.y0) < 5) return;
@@ -1799,7 +2517,7 @@ export default function (component) {
     glisse = null;
     racine.classList.remove('tourne');
     if (toile.hasPointerCapture(e.pointerId)) toile.releasePointerCapture(e.pointerId);
-    if (clic && e.type === 'pointerup' && mode !== 'temps') {
+    if (clic && e.type === 'pointerup' && mode !== 'temps' && !cockpit) {
       const [x, y] = local(e);
       // Un doigt est moins precis qu'une souris : la tolerance s'elargit.
       const i = plusProche(x, y, e.pointerType === 'touch' ? 24 : 14);
@@ -1807,9 +2525,19 @@ export default function (component) {
       else if (i >= 0) { memoire.camera = true; sale = true; }
     }
   };
-  const quitter = () => { if (!glisse) bulle.hidden = true; };
+  const quitter = () => {
+    if (!glisse) bulle.hidden = true;
+    if (souris) { souris = null; sale = true; }
+  };
   const clavier = (e) => {
+    if (e.key === 'Escape' && cockpit) { e.preventDefault(); basculerCockpit(false); return; }
     if (e.key === 'Escape' && choisi >= 0) { e.preventDefault(); choisir(-1); return; }
+    if (cockpit && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      regard = ecart(0, regard + (e.key === 'ArrowLeft' ? -10 : 10));
+      sale = true;
+      return;
+    }
     if (e.key === '+' || e.key === '=') { e.preventDefault(); rapprocher(); return; }
     if (e.key === '-') { e.preventDefault(); eloigner(); return; }
     const pas = e.shiftKey ? 30 : 10;
@@ -1829,6 +2557,11 @@ export default function (component) {
   toile.addEventListener('pointercancel', lache);
   toile.addEventListener('pointerleave', quitter);
   toile.addEventListener('keydown', clavier);
+  boutonCarbone.addEventListener('click', basculerCarbone);
+  boutonRoutes.addEventListener('click', basculerRoutes);
+  boutonLoupe.addEventListener('click', basculerLoupe);
+  boutonCockpit.addEventListener('click', clicCockpit);
+  bandeau.querySelector('.c-effacer').addEventListener('click', effacerSurligne);
 
   const nettoyer = () => {
     if (!actif) return;
@@ -1865,6 +2598,12 @@ export default function (component) {
     toile.removeEventListener('pointercancel', lache);
     toile.removeEventListener('pointerleave', quitter);
     toile.removeEventListener('keydown', clavier);
+    boutonCarbone.removeEventListener('click', basculerCarbone);
+    boutonRoutes.removeEventListener('click', basculerRoutes);
+    boutonLoupe.removeEventListener('click', basculerLoupe);
+    boutonCockpit.removeEventListener('click', clicCockpit);
+    bandeau.querySelector('.c-effacer').removeEventListener('click', effacerSurligne);
+    memoire.regard = regard;
   };
   instances.set(parentElement, nettoyer);
   return nettoyer;

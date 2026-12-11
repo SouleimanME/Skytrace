@@ -73,6 +73,7 @@ for _key in (
         break
 
 import ciel  # noqa: E402
+import couches  # noqa: E402
 import hall  # noqa: E402
 
 from skytrace import edition, habitudes, live, meteo, routes, vols  # noqa: E402
@@ -5261,6 +5262,20 @@ def _ciel_demande_suivi() -> None:
     st.session_state["ciel_suivi"] = ciel.icao_valide(_ciel_etat("suivi"))
 
 
+def _ciel_efface_surligne() -> None:
+    if _ciel_etat("surligne_efface") is not None:
+        st.session_state.pop("ciel_surligne", None)
+
+
+def _couche(requete: str, mise_en_forme):
+    """Une couche du globe, ou None : une couche absente n'emporte pas le globe."""
+    try:
+        return mise_en_forme(load(requete))
+    except Exception:  # noqa: BLE001 - une couche est un ajout
+        logger.exception("Couche du globe indisponible")
+        return None
+
+
 def render_ciel(en_vol: int, last_seen) -> None:
     """Le globe, avec ce que le visiteur lui a demande dans cette session :
     le timelapse des 24 heures, la fiche de l'avion qu'il suit."""
@@ -5285,19 +5300,26 @@ def render_ciel(en_vol: int, last_seen) -> None:
             details, piste = pd.DataFrame(), pd.DataFrame()
         fiche = ciel.fiche(suivi, details, piste)
     heures = load(ciel.REQUETE_TEMPS_DISPO)
+    positions = load(ciel.REQUETE)
+    indices = _couche(couches.REQUETE_CARBONE, couches.indices_carbone)
     ciel_rejoue(
         key="ciel",
         data=ciel.charge_utile(
-            load(ciel.REQUETE),
+            positions,
             en_vol,
             moment_lisible(last_seen),
             instant=last_seen.timestamp(),
             temps_dispo=bool(len(heures)) and int(heures["heures"].iloc[0]) >= 2,
             temps=temps,
             fiche=fiche,
+            co2=couches.co2_par_avion(positions, indices) if indices else None,
+            aeroports=_couche(couches.REQUETE_AEROPORTS, couches.charge_aeroports),
+            routes=_couche(couches.REQUETE_ROUTES, couches.charge_routes),
+            surligne=st.session_state.get("ciel_surligne"),
         ),
         on_temps_change=_ciel_demande_temps,
         on_suivi_change=_ciel_demande_suivi,
+        on_surligne_efface_change=_ciel_efface_surligne,
     )
 
 
@@ -5765,8 +5787,16 @@ def page_radar() -> None:
     st.fragment(run_every=RAFRAICHISSEMENT_S)(veiller_les_donnees)()
 
 
+def _vers_globe(cibles: dict) -> None:
+    """Une reponse du copilote montree sur le globe de la page Radar."""
+    st.session_state["ciel_surligne"] = cibles
+    st.switch_page(PAGE_RADAR)
+
+
 def page_copilot() -> None:
-    copilote.page_copilot(SETTINGS.resolved_duckdb_path, SETTINGS.dbt_project_dir, THEME)
+    copilote.page_copilot(
+        SETTINGS.resolved_duckdb_path, SETTINGS.dbt_project_dir, THEME, vers_globe=_vers_globe
+    )
 
 
 def page_architecture() -> None:
@@ -5779,9 +5809,11 @@ def page_donnees() -> None:
     donnees.page_donnees(SETTINGS.resolved_duckdb_path, SETTINGS.dbt_project_dir, THEME, graphique)
 
 
+PAGE_RADAR = st.Page(page_radar, title="Radar", icon=":material/radar:", default=True)
+
 st.navigation(
     [
-        st.Page(page_radar, title="Radar", icon=":material/radar:", default=True),
+        PAGE_RADAR,
         st.Page(
             page_copilot, title="Copilote IA", icon=":material/auto_awesome:", url_path="copilote"
         ),

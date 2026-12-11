@@ -265,8 +265,17 @@ def _render_step(index: int, step: dict[str, Any]) -> None:
             )
 
 
-def render_turn(turn: dict[str, Any], theme: Theme) -> None:
-    """Un echange relu : la question en intertitre, la reponse signee, la demarche repliee."""
+def render_turn(
+    turn: dict[str, Any],
+    theme: Theme,
+    vers_globe: Callable[[dict], None] | None = None,
+    cle: str = "",
+) -> None:
+    """Un echange relu : la question en intertitre, la reponse signee, la demarche repliee.
+
+    `vers_globe` recoit les avions et les lieux de la reponse (deja filtres
+    par `couches.cibles_copilote`) : la page Radar les surligne sur le globe.
+    """
     st.markdown(_question_html(turn["question"]), unsafe_allow_html=True)
 
     if turn.get("error"):
@@ -284,6 +293,31 @@ def render_turn(turn: dict[str, Any], theme: Theme) -> None:
             fig = figure_for(artefact, theme)
             if fig is not None:
                 st.plotly_chart(fig, width="stretch", config=theme.chart_config())
+
+    if vers_globe is not None and not turn.get("error"):
+        import couches
+
+        tables = [
+            step["artifact"].frame
+            for step in turn.get("steps", [])
+            if not step["is_error"]
+            and step.get("artifact") is not None
+            and step["artifact"].frame is not None
+        ]
+        cibles = couches.cibles_copilote(tables, turn["question"])
+        if cibles is not None:
+            n_avions, n_lieux = len(cibles["avions"]), len(cibles["points"])
+            parties = []
+            if n_avions:
+                parties.append(f"{n_avions} avion{'s' if n_avions > 1 else ''}")
+            if n_lieux:
+                parties.append(f"{n_lieux} lieu{'x' if n_lieux > 1 else ''}")
+            if st.button(
+                f"Voir sur le globe ({' et '.join(parties)})",
+                key=f"globe_{cle}",
+                icon=":material/public:",
+            ):
+                vers_globe(cibles)
 
     if turn.get("meta"):
         st.markdown(_meta_html(turn["meta"]), unsafe_allow_html=True)
@@ -386,7 +420,12 @@ def _run_question(question: str, agent: CopilotAgent) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Page : copilote
 # ---------------------------------------------------------------------------
-def page_copilot(database: Path, dbt_dir: Path, theme: Theme) -> None:
+def page_copilot(
+    database: Path,
+    dbt_dir: Path,
+    theme: Theme,
+    vers_globe: Callable[[dict], None] | None = None,
+) -> None:
     turns: list[dict] = st.session_state.setdefault("copilot_turns", [])
     actif = agent_available()
 
@@ -446,8 +485,8 @@ def page_copilot(database: Path, dbt_dir: Path, theme: Theme) -> None:
                 ):
                     question = texte
 
-    for turn in turns:
-        render_turn(turn, theme)
+    for i, turn in enumerate(turns):
+        render_turn(turn, theme, vers_globe, cle=str(i))
 
     saisie = st.chat_input(
         "Votre question sur le trafic aérien"

@@ -1565,6 +1565,78 @@ def ensure_warehouse_built(bucket: int) -> None:
     )
 
 
+#: Une verification du manifeste au plus toutes les deux minutes, quel que
+#: soit le nombre de visiteurs : une lecture R2 de quelques centaines d'octets.
+VERIFICATION_ENTREPOT_S = 120
+
+
+@st.cache_resource
+def _telechargement_de_fond():
+    """Le telechargeur partage par toutes les sessions (un seul fil a la fois)."""
+    from skytrace.warehouse import service
+
+    return service.TelechargementDeFond(
+        lambda: service.telecharger(SETTINGS, SETTINGS.resolved_duckdb_path),
+        intervalle_s=VERIFICATION_ENTREPOT_S,
+    )
+
+
+@st.cache_resource
+def _version_des_caches() -> dict:
+    """Version de l'entrepot sur laquelle reposent les caches de requetes."""
+    return {}
+
+
+def version_des_donnees() -> int | None:
+    """Empreinte de l'entrepôt en place : elle change quand un nouveau le remplace.
+
+    Le téléchargement (`service.telecharger`) comme la reconstruction locale
+    réécrivent le fichier ; les lectures du tableau de bord, en lecture seule,
+    n'y touchent pas.
+    """
+    try:
+        return SETTINGS.resolved_duckdb_path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def assurer_entrepot() -> None:
+    """Un entrepot a lire, sans faire attendre le visiteur s'il en existe deja un.
+
+    Sur R2, la mise a jour part en tache de fond (voir
+    `service.TelechargementDeFond`) : la page sert le fichier en place. On
+    n'attend que s'il n'y a encore rien a montrer, au demarrage du conteneur.
+    En local, ou avant la toute premiere publication, rien ne change : c'est
+    `ensure_warehouse_built` qui construit.
+    """
+    import time as _time
+
+    creneau = int(_time.time() // REBUILD_INTERVAL_SECONDS)
+    if not SETTINGS.uses_r2:
+        ensure_warehouse_built(creneau)
+        return
+
+    fond = _telechargement_de_fond()
+    if SETTINGS.resolved_duckdb_path.exists():
+        fond.demander()
+    else:
+        with st.spinner("Téléchargement des données..."):
+            fond.demander()
+            fond.attendre()
+        if fond.etat == "absent":
+            # Rien n'a encore ete publie : construction depuis le lac.
+            ensure_warehouse_built(creneau)
+
+    # Un nouvel entrepot est en place : les resultats mis en cache decrivent
+    # l'ancien. Une seule session vide les caches, une fois par version.
+    version = version_des_donnees()
+    caches = _version_des_caches()
+    if version is not None and caches.get("version") != version:
+        if caches.get("version") is not None:
+            st.cache_data.clear()
+        caches["version"] = version
+
+
 # ---------------------------------------------------------------------------
 # En-tête et commandes
 # ---------------------------------------------------------------------------
@@ -1678,9 +1750,7 @@ RAFRAICHISSEMENT_S = 60
 # `st.cache_resource` rend ce second appel gratuit tant que le créneau de
 # reconstruction n'a pas changé.
 try:
-    import time as _time
-
-    ensure_warehouse_built(int(_time.time() // REBUILD_INTERVAL_SECONDS))
+    assurer_entrepot()
 except Exception as exc:  # noqa: BLE001 - dégradation douce, pas de trace
     st.warning(f"Entrepôt pas encore disponible : {exc}")
 
@@ -5370,19 +5440,6 @@ def render_briefing_card(snapshot_key: str) -> None:
     copilote.render_briefing(SETTINGS.resolved_duckdb_path, snapshot_key)
 
 
-def version_des_donnees() -> int | None:
-    """Empreinte de l'entrepôt en place : elle change quand un nouveau le remplace.
-
-    Le téléchargement (`service.telecharger`) comme la reconstruction locale
-    réécrivent le fichier ; les lectures du tableau de bord, en lecture seule,
-    n'y touchent pas.
-    """
-    try:
-        return SETTINGS.resolved_duckdb_path.stat().st_mtime_ns
-    except OSError:
-        return None
-
-
 def veiller_les_donnees() -> None:
     """Chaque minute : ne relance la page que si ce qu'elle montre a vieilli.
 
@@ -5400,7 +5457,9 @@ def veiller_les_donnees() -> None:
     if st.session_state.pop("rendu_complet", False):
         return
     try:
-        ensure_warehouse_built(int(_time.time() // REBUILD_INTERVAL_SECONDS))
+        # Ne bloque pas : sur R2, le telechargement part en tache de fond, et
+        # c'est le passage suivant qui verra la nouvelle version.
+        assurer_entrepot()
     except Exception as exc:  # noqa: BLE001 - l'affichage en place reste juste,
         # simplement moins frais ; le créneau suivant retentera.
         logger.warning("Rafraîchissement de l'entrepôt impossible : %s", exc)

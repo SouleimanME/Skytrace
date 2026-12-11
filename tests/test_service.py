@@ -150,3 +150,96 @@ def test_une_archive_illisible_ne_bloque_pas_la_publication(settings, entrepot, 
     monkeypatch.setattr(journal, "lire_editions", panne)
     manifeste = service.publier(settings, jours=7)
     assert manifeste["editions_journal"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Telechargement en tache de fond (tableau de bord)
+# ---------------------------------------------------------------------------
+class HorlogeReglable:
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def test_un_telechargement_lent_ne_bloque_pas_la_page():
+    import threading
+    import time
+
+    libere = threading.Event()
+
+    def telecharger():
+        libere.wait(5)
+        return "telecharge"
+
+    fond = service.TelechargementDeFond(telecharger, intervalle_s=120)
+    debut = time.perf_counter()
+    assert fond.demander() is True
+    assert time.perf_counter() - debut < 0.5, "demander() a attendu le telechargement"
+    assert fond.etat is None
+    libere.set()
+    fond.attendre(5)
+    assert fond.etat == "telecharge"
+
+
+def test_un_seul_telechargement_a_la_fois():
+    import threading
+
+    libere = threading.Event()
+    appels = []
+
+    def telecharger():
+        appels.append(1)
+        libere.wait(5)
+        return "a_jour"
+
+    horloge = HorlogeReglable()
+    fond = service.TelechargementDeFond(telecharger, intervalle_s=120, horloge=horloge)
+    assert fond.demander() is True
+    horloge.t += 1000  # meme l'intervalle ecoule, le fil en cours suffit
+    assert fond.demander() is False
+    libere.set()
+    fond.attendre(5)
+    assert appels == [1]
+
+
+def test_une_verification_par_intervalle():
+    appels = []
+    horloge = HorlogeReglable()
+    fond = service.TelechargementDeFond(
+        lambda: appels.append(1) or "a_jour", intervalle_s=120, horloge=horloge
+    )
+    assert fond.demander() is True
+    fond.attendre(5)
+    horloge.t += 60
+    assert fond.demander() is False
+    horloge.t += 61
+    assert fond.demander() is True
+    fond.attendre(5)
+    assert appels == [1, 1]
+
+
+def test_un_echec_est_garde_et_le_suivant_l_efface():
+    reponses = [OSError("R2 injoignable"), "telecharge"]
+
+    def telecharger():
+        reponse = reponses.pop(0)
+        if isinstance(reponse, Exception):
+            raise reponse
+        return reponse
+
+    horloge = HorlogeReglable()
+    fond = service.TelechargementDeFond(telecharger, intervalle_s=120, horloge=horloge)
+    fond.demander()
+    fond.attendre(5)
+    assert fond.erreur == "OSError: R2 injoignable"
+    assert fond.etat is None
+    horloge.t += 121
+    fond.demander()
+    fond.attendre(5)
+    assert (fond.etat, fond.erreur) == ("telecharge", None)
+
+
+def test_attendre_sans_telechargement_rend_la_main():
+    service.TelechargementDeFond(lambda: "a_jour", intervalle_s=120).attendre(0.1)

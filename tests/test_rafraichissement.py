@@ -71,8 +71,8 @@ def veille():
         def rerun():
             raise RelanceError
 
-    def ensure_warehouse_built(creneau):
-        etat["construits"].append(creneau)
+    def assurer_entrepot():
+        etat["construits"].append(1)
         if etat["echec"]:
             raise etat["echec"]
 
@@ -89,7 +89,7 @@ def veille():
 
     espace = {
         "st": FauxStreamlit,
-        "ensure_warehouse_built": ensure_warehouse_built,
+        "assurer_entrepot": assurer_entrepot,
         "version_des_donnees": lambda: etat["version"],
         "REBUILD_INTERVAL_SECONDS": 600,
         "logger": FauxJournal,
@@ -159,3 +159,92 @@ def test_carte_sur_le_releve_stocke_le_direct_est_ignore(veille):
     veille["session"].update(version_affichee=1, source_carte="stocke", direct_affiche=None)
     veille["direct"] = _lecture("16:01")
     veille["veiller"]()
+
+
+# ---------------------------------------------------------------------------
+# assurer_entrepot : sur R2, on n'attend que s'il n'y a rien a montrer
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def entrepot(tmp_path):
+    """Execute `assurer_entrepot` isolee : faux `st`, faux telechargeur."""
+    fichier = tmp_path / "service.duckdb"
+    etat = {"demandes": 0, "attentes": 0, "vidages": 0, "construits": [], "etat": "a_jour"}
+
+    class FauxStreamlit:
+        class cache_data:  # noqa: N801 - imite l'API de Streamlit
+            @staticmethod
+            def clear():
+                etat["vidages"] += 1
+
+        @staticmethod
+        def spinner(_texte):
+            import contextlib
+
+            return contextlib.nullcontext()
+
+    class FauxFond:
+        @property
+        def etat(self):
+            return etat["etat"]
+
+        def demander(self):
+            etat["demandes"] += 1
+            return True
+
+        def attendre(self, delai_s=None):
+            etat["attentes"] += 1
+            if etat["etat"] != "absent":
+                fichier.write_bytes(b"entrepot")
+
+    fond = FauxFond()
+    caches: dict = {}
+    espace = {
+        "st": FauxStreamlit,
+        "SETTINGS": SimpleNamespace(uses_r2=True, resolved_duckdb_path=fichier),
+        "REBUILD_INTERVAL_SECONDS": 600,
+        "_telechargement_de_fond": lambda: fond,
+        "_version_des_caches": lambda: caches,
+        "ensure_warehouse_built": lambda creneau: etat["construits"].append(creneau),
+    }
+    module = ast.Module(
+        body=[_fonction("version_des_donnees"), _fonction("assurer_entrepot")], type_ignores=[]
+    )
+    exec(compile(module, str(APP), "exec"), espace)  # noqa: S102 - code du depot
+    etat.update(assurer=espace["assurer_entrepot"], fichier=fichier)
+    return etat
+
+
+def test_avec_un_entrepot_en_place_la_page_n_attend_pas(entrepot):
+    entrepot["fichier"].write_bytes(b"ancien")
+    entrepot["assurer"]()
+    assert entrepot["demandes"] == 1
+    assert entrepot["attentes"] == 0, "la page a attendu le telechargement"
+
+
+def test_sans_entrepot_le_premier_visiteur_attend(entrepot):
+    entrepot["assurer"]()
+    assert entrepot["attentes"] == 1
+    assert entrepot["fichier"].exists()
+    assert entrepot["construits"] == []
+
+
+def test_avant_toute_publication_on_construit(entrepot):
+    entrepot["etat"] = "absent"
+    entrepot["assurer"]()
+    assert len(entrepot["construits"]) == 1
+
+
+def test_les_caches_ne_sont_vides_qu_une_fois_par_nouvelle_version(entrepot):
+    import os
+
+    fichier = entrepot["fichier"]
+    fichier.write_bytes(b"v1")
+    entrepot["assurer"]()
+    entrepot["assurer"]()
+    assert entrepot["vidages"] == 0, "la premiere version vue ne vide rien"
+    fichier.write_bytes(b"v2")
+    stat = fichier.stat()
+    os.utime(fichier, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    entrepot["assurer"]()
+    entrepot["assurer"]()
+    assert entrepot["vidages"] == 1

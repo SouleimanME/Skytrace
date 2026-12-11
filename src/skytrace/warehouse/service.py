@@ -36,6 +36,9 @@ import json
 import os
 import re
 import tempfile
+import threading
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -413,3 +416,73 @@ def telecharger(settings: Settings, destination: Path) -> str:
     marque.write_text(json.dumps(manifeste), encoding="utf-8")
     logger.info("Entrepot de service telecharge : %s", manifeste["cle"])
     return "telecharge"
+
+
+class TelechargementDeFond:
+    """Tient l'entrepot du tableau de bord a jour SANS faire attendre un visiteur.
+
+    POURQUOI. Le tableau de bord verifiait le manifeste au debut de chaque
+    page. Toutes les dix minutes, le premier visiteur tombait sur la
+    verification ; une fois par heure, apres chaque publication, il attendait
+    le telechargement entier (342 Mo en decembre 2026) avant de voir quoi que
+    ce soit, et les visiteurs arrives pendant ce temps avec lui.
+
+    Desormais la verification part dans un fil a part : la page sert tout de
+    suite le fichier en place, et le nouveau prend sa place par un renommage
+    atomique (voir `telecharger`). La veille du tableau de bord voit la
+    version changer et redessine la page.
+
+    Un seul fil a la fois, et pas plus d'une verification par `intervalle_s` :
+    cent visiteurs simultanes ne declenchent qu'une lecture du manifeste.
+    """
+
+    def __init__(
+        self,
+        telecharger: Callable[[], str],
+        intervalle_s: float,
+        horloge: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._telecharger = telecharger
+        self._intervalle_s = intervalle_s
+        self._horloge = horloge
+        self._verrou = threading.Lock()
+        self._fil: threading.Thread | None = None
+        self._derniere: float | None = None
+        #: Resultat de la derniere verification : "absent", "a_jour" ou
+        #: "telecharge" ; None tant qu'aucune n'a abouti.
+        self.etat: str | None = None
+        #: Cause du dernier echec, None si la derniere verification a abouti.
+        self.erreur: str | None = None
+
+    def demander(self) -> bool:
+        """Lance une verification si l'intervalle est ecoule. Ne bloque jamais.
+
+        Rend True si un fil vient d'etre lance.
+        """
+        with self._verrou:
+            if self._fil is not None and self._fil.is_alive():
+                return False
+            maintenant = self._horloge()
+            if self._derniere is not None and maintenant - self._derniere < self._intervalle_s:
+                return False
+            self._derniere = maintenant
+            self._fil = threading.Thread(
+                target=self._executer, name="telechargement-entrepot", daemon=True
+            )
+            self._fil.start()
+            return True
+
+    def attendre(self, delai_s: float | None = None) -> None:
+        """Attend la fin de la verification en cours, s'il y en a une."""
+        with self._verrou:
+            fil = self._fil
+        if fil is not None:
+            fil.join(delai_s)
+
+    def _executer(self) -> None:
+        try:
+            self.etat = self._telecharger()
+            self.erreur = None
+        except Exception as exc:  # noqa: BLE001 - un fil ne doit pas mourir en silence
+            self.erreur = f"{type(exc).__name__}: {exc}"
+            logger.warning("Telechargement de l'entrepot de service impossible : %s", exc)

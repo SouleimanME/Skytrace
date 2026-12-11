@@ -23,7 +23,7 @@ de vols réels, modèles dbt testés à l'appui.
 [![CI](https://github.com/SouleimanME/Skytrace/actions/workflows/ci.yml/badge.svg)](https://github.com/SouleimanME/Skytrace/actions/workflows/ci.yml)
 [![Collecte](https://github.com/SouleimanME/Skytrace/actions/workflows/collect.yml/badge.svg)](https://github.com/SouleimanME/Skytrace/actions/workflows/collect.yml)
 
-**Démo en ligne** : [skytrace-data.streamlit.app](https://skytrace-data.streamlit.app)
+**Démo en ligne** : [skytrace-data.streamlit.app](https://skytrace-data.streamlit.app/~/+/)
 (pages *Radar*, *Copilote IA*, *Architecture* ; l'indice carbone est résumé
 en tête du radar et détaillé dans son onglet *Carbone* ; thème clair ou sombre
 selon le système, ou via *Paramètres > Thème*)
@@ -708,7 +708,7 @@ annoncée environ huit fois sur dix.
 
 ## Données ouvertes
 
-La page [Données ouvertes](https://skytrace-data.streamlit.app/donnees) donne
+La page [Données ouvertes](https://skytrace-data.streamlit.app/~/+/donnees) donne
 à télécharger, en Parquet ou en CSV, les tables que le projet a le droit de
 republier, avec leur dictionnaire de colonnes, et une console SQL pour les
 interroger sans rien installer.

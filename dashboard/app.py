@@ -173,8 +173,13 @@ TOKENS_NUIT = {
 #: serveur a rendu l'autre theme, elle lui renvoie le bon, ce qui relance le
 #: script : Plotly et deck.gl, qui ne lisent pas le CSS, suivent alors.
 SONDE_THEME_JS = """
+// Streamlit rappelle le composant quand ses donnees changent sans nettoyer
+// l'appel precedent : on arrete soi-meme l'observateur et le minuteur.
+let precedente = null;
+
 export default function (component) {
   const { data, setStateValue } = component;
+  if (precedente) { precedente(); precedente = null; }
   const app = document.querySelector('.stApp');
   if (!app) return;
   const lire = () => {
@@ -198,7 +203,9 @@ export default function (component) {
   const observateur = new MutationObserver(accorder);
   observateur.observe(app, { attributes: true, attributeFilter: ['class', 'style'] });
   const minuteur = setInterval(accorder, 1000);
-  return () => { observateur.disconnect(); clearInterval(minuteur); };
+  const nettoyer = () => { observateur.disconnect(); clearInterval(minuteur); };
+  precedente = nettoyer;
+  return () => { nettoyer(); if (precedente === nettoyer) precedente = null; };
 }
 """
 
@@ -5233,6 +5240,67 @@ def render() -> None:
         st.warning(f"Schéma inattendu dans l'entrepôt : {exc}")
 
 
+def _ciel_etat(cle: str):
+    """Une valeur d'etat du globe, telle que le navigateur l'a posee."""
+    etat = st.session_state.get("ciel")
+    try:
+        return etat.get(cle) if etat is not None else None
+    except (AttributeError, KeyError, TypeError):
+        return None
+
+
+def _ciel_demande_temps() -> None:
+    # Seul `True` compte : le navigateur n'impose rien d'autre que d'ajouter
+    # le timelapse a la page de CETTE session.
+    if _ciel_etat("temps") is True:
+        st.session_state["ciel_temps"] = True
+
+
+def _ciel_demande_suivi() -> None:
+    # Valide ici, avant toute requete : six chiffres hexadecimaux ou rien.
+    st.session_state["ciel_suivi"] = ciel.icao_valide(_ciel_etat("suivi"))
+
+
+def render_ciel(en_vol: int, last_seen) -> None:
+    """Le globe, avec ce que le visiteur lui a demande dans cette session :
+    le timelapse des 24 heures, la fiche de l'avion qu'il suit."""
+    # Le timelapse et la fiche sont des ajouts : s'ils echouent, le globe
+    # reste, sans eux (le bouton des 24 h disparait, la fiche dit ce qu'elle
+    # ne sait pas) plutot que de tomber avec eux.
+    temps = None
+    if st.session_state.get("ciel_temps"):
+        try:
+            temps = ciel.charge_temps(load(ciel.REQUETE_TEMPS))
+        except Exception:  # noqa: BLE001 - un ajout ne doit pas emporter le globe
+            logger.exception("Timelapse du globe indisponible")
+            temps = ciel.charge_temps(pd.DataFrame())
+    fiche = None
+    suivi = ciel.icao_valide(st.session_state.get("ciel_suivi"))
+    if suivi:
+        try:
+            details = load(ciel.REQUETE_FICHE, (suivi, suivi))
+            piste = load(ciel.REQUETE_PISTE, (suivi,))
+        except Exception:  # noqa: BLE001 - idem
+            logger.exception("Fiche du globe indisponible")
+            details, piste = pd.DataFrame(), pd.DataFrame()
+        fiche = ciel.fiche(suivi, details, piste)
+    heures = load(ciel.REQUETE_TEMPS_DISPO)
+    ciel_rejoue(
+        key="ciel",
+        data=ciel.charge_utile(
+            load(ciel.REQUETE),
+            en_vol,
+            moment_lisible(last_seen),
+            instant=last_seen.timestamp(),
+            temps_dispo=bool(len(heures)) and int(heures["heures"].iloc[0]) >= 2,
+            temps=temps,
+            fiche=fiche,
+        ),
+        on_temps_change=_ciel_demande_temps,
+        on_suivi_change=_ciel_demande_suivi,
+    )
+
+
 def _render_body() -> None:
     # -- Fraîcheur ---------------------------------------------------------
     # Les cumuls viennent des tables agregees, qui couvrent tout l'historique.
@@ -5288,15 +5356,7 @@ def _render_body() -> None:
 
     # Le premier ecran : le globe du dernier releve, rejoue a l'estime sous
     # le vrai soleil, et le titre de la page en volets. Voir dashboard/ciel.py.
-    ciel_rejoue(
-        key="ciel",
-        data=ciel.charge_utile(
-            load(ciel.REQUETE),
-            en_vol,
-            moment_lisible(last_seen),
-            instant=last_seen.timestamp(),
-        ),
-    )
+    section("Le globe", render_ciel, en_vol, last_seen)
 
     # Seuils calibrés sur le comportement RÉEL du cron GitHub Actions, pas sur
     # sa cadence théorique : mesure faite sur ce dépôt, les écarts entre deux

@@ -487,6 +487,16 @@ code{ font-family:'JetBrains Mono',monospace; }
 .hud-status.err .dot{ background:var(--err); }
 .hud-status.err b{ color:var(--err); }
 
+/* L'indice carbone, dit en une phrase sous les indicateurs : un filet    */
+/* vertical, pas une carte - il renvoie vers son onglet sans le copier.  */
+.carbone-band{
+  max-width:76ch; margin:var(--s-4) 0 var(--s-6);
+  padding:var(--s-2) 0 var(--s-2) var(--s-4);
+  border-left:3px solid var(--ok);
+  color:var(--muted); font-size:var(--t-sm); line-height:1.55;
+}
+.carbone-band b{ color:var(--ink); font-weight:600; }
+
 /* ------------------------------------------------------------------ */
 /* Bandes d'indicateurs : des cases sur un filet, comme une fiche de    */
 /* progression de vol. Pas de cartes, pas d'ombres.                    */
@@ -4779,6 +4789,52 @@ CATEGORIES_CARBONE = {
 EXTREMITES_CARBONE = 10
 
 
+def phrase_carbone(indice: pd.DataFrame) -> str | None:
+    """La phrase de l'en-tete : la plus sobre et la moins sobre d'une categorie.
+
+    Monocouloirs de preference : c'est la categorie la plus fournie et la plus
+    comparable d'une compagnie a l'autre. Rend None s'il n'y a pas au moins
+    deux compagnies classees. Les noms viennent d'OpenFlights : echappes.
+    """
+    if indice.empty:
+        return None
+    vols = indice.groupby("aircraft_category")["vols"].sum()
+    categorie = "monocouloir" if "monocouloir" in vols.index else vols.idxmax()
+    ici = indice[indice["aircraft_category"] == categorie].sort_values("indice_efficacite")
+    if len(ici) < 2:
+        return None
+    sobre, gourmande = ici.iloc[0], ici.iloc[-1]
+    nombre = f"{int(indice['vols'].sum()):,}".replace(",", "\u00a0")
+    libelle = CATEGORIES_CARBONE.get(categorie, categorie).lower()
+    return (
+        f"<b>Indice carbone.</b> Sur {nombre} vols estimés, parmi les "
+        f"{len(ici)} compagnies classées en {libelle}, "
+        f"<b>{html.escape(str(sobre['airline_name']))}</b> émet le moins de CO₂ "
+        f"par siège-kilomètre (indice {sobre['indice_efficacite']:.0f}) et "
+        f"<b>{html.escape(str(gourmande['airline_name']))}</b> le plus "
+        f"({gourmande['indice_efficacite']:.0f}). 100, c'est la moyenne de la "
+        "catégorie à distance égale. Méthode et classement complet dans "
+        "l'onglet Carbone."
+    )
+
+
+def render_carbone_entete() -> None:
+    """L'indice carbone en une phrase, sous les indicateurs du radar."""
+    try:
+        indice = load(
+            """
+            select airline_name, aircraft_category, vols, indice_efficacite
+            from marts.fct_efficacite_compagnies
+            where classable
+            """
+        )
+    except duckdb.CatalogException:
+        return  # l'indice arrive avec la prochaine mise a jour de l'entrepot
+    phrase = phrase_carbone(indice)
+    if phrase:
+        st.markdown(f'<div class="carbone-band">{phrase}</div>', unsafe_allow_html=True)
+
+
 def render_carbone() -> None:
     """Indice carbone des compagnies : qui fait mieux que sa catégorie, à distance égale."""
     st.subheader("Indice carbone des compagnies")
@@ -5166,6 +5222,11 @@ def _render_body() -> None:
     st.markdown(f'<div class="kpi-band">{cartes}</div>', unsafe_allow_html=True)
     st.caption(f"Historique couvert : {anciennete(span_hours * 60)} de relevés.")
 
+    # -- Indice carbone ----------------------------------------------------
+    # L'analyse la plus originale du projet, dite en une phrase ici ; son
+    # onglet suit directement le radar.
+    section("Indice carbone", render_carbone_entete)
+
     # -- Briefing IA -------------------------------------------------------
     # Une redaction par releve, partagee par toutes les sessions : la cle de
     # cache est l'horodatage du dernier releve, pas l'heure de la page.
@@ -5187,8 +5248,8 @@ def _render_body() -> None:
     # donc inchangé, et c'est voulu : les requêtes sont mises en cache, et
     # découvrir un onglet vide le temps qu'il se remplisse serait pire que
     # de tout préparer d'avance.
-    radar, journal, trafic, flotte, carbone, analyse, coulisses = st.tabs(
-        ["Radar", "Journal", "Trafic", "Flotte", "Carbone", "Analyse", "Coulisses"]
+    radar, carbone, journal, trafic, flotte, analyse, coulisses = st.tabs(
+        ["Radar", "Carbone", "Journal", "Trafic", "Flotte", "Analyse", "Coulisses"]
     )
 
     # Chaque section est isolee : voir `section()`. Une seule d'entre elles

@@ -8,6 +8,13 @@ de bord. Au-dessus, un agent Claude écrit et exécute le SQL dans un bac à
 sable en lecture seule : chaque chiffre de ses réponses provient d'une
 requête qu'on peut relire.
 
+**Analyse phare : l'[indice carbone des compagnies](#indice-carbone-des-compagnies--qui-fait-mieux-à-avion-et-distance-égaux-).**
+Le CO₂ de chaque vol observé est estimé avec la méthode EMEP/EEA, d'après
+son type d'avion et sa distance, puis comparé à la moyenne des avions de la
+même catégorie sur des vols de même longueur. On sait ainsi quelle compagnie
+fait mieux que les autres à trajet égal, sur plusieurs centaines de milliers
+de vols réels, modèles dbt testés à l'appui.
+
 > Ingestion Python -> lac Parquet partitionné -> DuckDB -> dbt (staging /
 > intermediate / marts) -> Dagster -> Streamlit. Tourne en local sans compte
 > cloud, **et se déploie gratuitement en ligne** (GitHub Actions + Streamlit
@@ -17,8 +24,9 @@ requête qu'on peut relire.
 [![Collecte](https://github.com/SouleimanME/Skytrace/actions/workflows/collect.yml/badge.svg)](https://github.com/SouleimanME/Skytrace/actions/workflows/collect.yml)
 
 **Démo en ligne** : [skytrace-data.streamlit.app](https://skytrace-data.streamlit.app)
-(onglets *Radar*, *Copilote IA*, *Architecture* ; thème clair ou sombre selon
-le système, ou via *Paramètres > Thème*)
+(pages *Radar*, *Copilote IA*, *Architecture* ; l'indice carbone est résumé
+en tête du radar et détaillé dans son onglet *Carbone* ; thème clair ou sombre
+selon le système, ou via *Paramètres > Thème*)
 
 ## Pourquoi ce projet
 

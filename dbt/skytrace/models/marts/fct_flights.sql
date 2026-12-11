@@ -4,6 +4,7 @@
         unique_key = "flight_id",
         incremental_strategy = "delete+insert",
         on_schema_change = "sync_all_columns",
+        pre_hook = "{{ vider_reprise_vols() }}",
         post_hook = "{{ purger_retention('last_seen') }}"
     )
 }}
@@ -45,7 +46,14 @@
 
     INCREMENTAL. Seuls les vols touchant le dernier jour sont recalcules,
     avec quelques heures de releves en amont pour que le debut d'un vol soit
-    juge sur son vrai predecesseur.
+    juge sur son vrai predecesseur. Deux regles gardent les vols disjoints
+    d'un passage a l'autre (voir assert_flights_do_not_overlap) :
+
+      * toute la fenetre est effacee avant d'etre reinseree (pre_hook
+        `vider_reprise_vols`), pas seulement les identifiants recalcules ;
+      * un vol recalcule qui commence pendant un vol conserve (commence
+        avant la fenetre) n'est pas insere : ses releves appartiennent deja
+        a ce vol. C'est la fin relue d'un vol plus long que la fenetre.
 */
 
 {% set ecart_max_h = var('vol_ecart_max_h', 4) %}
@@ -57,10 +65,7 @@
 
 {% if is_incremental() and execute %}
     {#- Litteral, pas sous-requete : voir fct_aircraft_positions. -#}
-    {% set reprise = run_query(
-        "select coalesce(min(first_seen), timestamptz '1970-01-01') from " ~ this
-        ~ " where last_seen >= (select max(last_seen) from " ~ this ~ ") - interval 1 day"
-    ).columns[0].values()[0] %}
+    {% set reprise = run_query(reprise_vols_sql(this)).columns[0].values()[0] %}
 {% endif %}
 
 with positions as (
@@ -396,4 +401,11 @@ left join {{ ref('dim_airport') }} as arrivee
     on arrivee.airport_id = vol.arrival_airport_id
 {% if is_incremental() and execute %}
 where vol.first_seen >= timestamptz '{{ reprise.isoformat() }}'
+  and not exists (
+      select 1
+      from {{ this }} as conserve
+      where conserve.aircraft_icao24 = vol.aircraft_icao24
+        and conserve.first_seen < timestamptz '{{ reprise.isoformat() }}'
+        and conserve.last_seen >= vol.first_seen
+  )
 {% endif %}

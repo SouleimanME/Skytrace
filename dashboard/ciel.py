@@ -41,6 +41,7 @@ import re
 
 import numpy as np
 import pandas as pd
+from gabarits import gabarit
 
 #: Une seconde a l'ecran vaut ACCELERATION secondes de vol.
 ACCELERATION = 600
@@ -48,13 +49,14 @@ ACCELERATION = 600
 #: Requete du composant : les appareils comptes dans le titre, et eux seuls
 #: (en l'air, position fraiche, au dernier releve).
 REQUETE = """
-select aircraft_icao24, longitude, latitude, heading_deg, ground_speed_kt,
-       barometric_altitude_ft, callsign
-from marts.fct_aircraft_positions
-where snapshot_at = (select max(snapshot_at) from marts.fct_aircraft_positions)
-  and not is_on_ground
-  and not is_position_stale
-  and latitude is not null and longitude is not null
+select p.aircraft_icao24, p.longitude, p.latitude, p.heading_deg, p.ground_speed_kt,
+       p.barometric_altitude_ft, p.callsign, a.aircraft_type
+from marts.fct_aircraft_positions p
+left join marts.dim_aircraft a on a.aircraft_icao24 = p.aircraft_icao24
+where p.snapshot_at = (select max(snapshot_at) from marts.fct_aircraft_positions)
+  and not p.is_on_ground
+  and not p.is_position_stale
+  and p.latitude is not null and p.longitude is not null
 """
 
 #: Un avion sur ECHANTILLON dans le timelapse : le tirage porte sur
@@ -194,6 +196,7 @@ def charge_utile(
     Cap et vitesse inconnus valent 0 : l'avion reste a sa position mesuree
     plutot que de partir dans une direction inventee. Altitude inconnue : -1.
     """
+    types = positions["aircraft_type"] if "aircraft_type" in positions else [None] * len(positions)
     return {
         "n": int(en_vol),
         "releve": releve,
@@ -206,6 +209,9 @@ def charge_utile(
         "vit": [max(_entier(v, 0), 0) for v in positions["ground_speed_kt"]],
         "alt": [_entier(v, -1) for v in positions["barometric_altitude_ft"]],
         "ind": [(_texte(c) or "")[:8] for c in positions["callsign"]],
+        # Le type OACI et la taille qui va avec (voir gabarits.py).
+        "typ": [(_texte(t) or "")[:4] for t in types],
+        "env": [gabarit(t) for t in types],
         "temps_dispo": bool(temps_dispo),
         "temps": temps,
         "fiche": fiche,
@@ -311,7 +317,7 @@ def fiche(icao: str, details: pd.DataFrame, piste: pd.DataFrame) -> dict:
 HTML = """
 <div class="ciel">
   <canvas class="globe" tabindex="0" role="img"
-    aria-label="Globe des avions en vol au dernier relevé. Les flèches du clavier le font tourner, Échap arrête le suivi d'un avion."></canvas>
+    aria-label="Globe des avions en vol au dernier relevé. Les flèches du clavier le font tourner, plus et moins le rapprochent et l'éloignent, Échap arrête le suivi d'un avion."></canvas>
   <div class="voile" aria-hidden="true"></div>
   <div class="haut">
     <span class="nom">SkyTrace</span>
@@ -354,6 +360,10 @@ HTML = """
       <button class="pause" type="button" aria-pressed="false">Mettre en pause</button>
     </div>
     <p class="indice">Glissez pour tourner le globe, cliquez un avion pour le suivre</p>
+  </div>
+  <div class="zoom" role="group" aria-label="Zoom du globe">
+    <button class="rapprocher" type="button" aria-label="Rapprocher">+</button>
+    <button class="eloigner" type="button" aria-label="Éloigner">−</button>
   </div>
   <div class="bulle" hidden></div>
 </div>
@@ -441,6 +451,9 @@ button:focus-visible, input:focus-visible{ outline:2px solid #F08DBB; outline-of
   background:rgba(8,14,20,.86); border:1px solid #2E3D49; border-radius:8px;
   padding:14px 16px; backdrop-filter:blur(4px); }
 .fiche[hidden]{ display:none; }
+.zoom{ position:absolute; top:24px; right:24px; display:flex; flex-direction:column; gap:6px; }
+.zoom button{ width:36px; height:36px; padding:0; font-size:1.25rem; line-height:1; }
+.ciel.suit .fiche{ right:72px; }
 .f-indic{ display:flex; flex-wrap:wrap; gap:3px; font-size:1.5rem; line-height:1; }
 .f-indic .volet{ min-width:.72em; }
 .f-cie{ margin:10px 0; font-weight:650; font-stretch:112%; font-size:1rem; }
@@ -481,6 +494,8 @@ button:focus-visible, input:focus-visible{ outline:2px solid #F08DBB; outline-of
   /* En suivant un avion, la fiche a besoin de la place : seules restent les
      commandes du suivi. */
   .ciel.suit .horloge, .ciel.suit .temps-bouton{ display:none; }
+  .zoom{ top:16px; right:16px; }
+  .ciel.suit .fiche{ right:12px; }
   .actions{ flex:1 1 auto; }
 }
 """
@@ -491,6 +506,74 @@ const BOUCLE = 18;        // secondes a l'ecran avant de revenir au releve
 const TRAINE = 1.4;       // longueur de la trainee, en secondes d'ecran
 const RELIEF = 0.06;      // 45 000 ft au-dessus du sol = 6 % du rayon (exagere ~30 fois)
 const ZOOM_SUIVI = 1.7;   // grossissement quand le globe suit un avion
+const ZOOM_MIN = 0.7, ZOOM_MAX = 8;
+// Un avion de ECHELLE metres d'envergure fait un rayon de globe de large :
+// au zoom 1, un A320 (36 m) fait 4 a 5 pixels, un A380 (80 m) le double.
+const ECHELLE = 2400;
+// Sous cette taille a l'ecran (pixels), un avion reste un point a sa taille :
+// sa silhouette ne se lirait pas, et en dessiner des milliers coute cher.
+const SILHOUETTE_MIN = 5;
+// Au plus BUDGET silhouettes par image (6 microsecondes chacune) : au-dela,
+// seuls les plus grands avions en ont une, les autres restent des points.
+const BUDGET = 2000;
+const histogramme = new Uint32Array(1024);
+// La silhouette d'un avion vu de dessus, nez vers +u, envergure 1, longueur 1
+// (un avion de ligne est a peu pres aussi long que large). Demi-contour du
+// nez a la queue ; l'autre moitie est son miroir.
+const DEMI = [
+  [0.50, 0.00], [0.42, 0.045], [0.12, 0.05], [-0.10, 0.50], [-0.19, 0.50],
+  [-0.06, 0.05], [-0.34, 0.04], [-0.44, 0.19], [-0.50, 0.19], [-0.47, 0.0],
+];
+const FORME = DEMI.concat(DEMI.slice(1, -1).reverse().map(([u, v]) => [u, -v]));
+
+// Les vignettes : pour chaque teinte, la silhouette d'avion et le disque
+// d'helicoptere a quatre tailles (8 a 64 pixels). On recopie la plus petite
+// qui soit au moins aussi grande que l'avion a l'ecran : une image reduite
+// de plus de moitie scintillerait.
+const TAILLES = [8, 16, 32, 64];
+// Toutes les vignettes dans une seule image (un atlas) : recopier depuis une
+// seule source evite au navigateur de changer de texture d'un avion a l'autre.
+let vignettes = null;
+function preparerVignettes() {
+  if (vignettes) return vignettes;
+  const pas = TAILLES[TAILLES.length - 1] + 2;
+  const atlas = document.createElement('canvas');
+  atlas.width = pas * TAILLES.length * 2;
+  atlas.height = pas * TEINTES.length;
+  const c = atlas.getContext('2d');
+  vignettes = TEINTES.map((teinte, ligne) => {
+    const jeu = { avion: [], rotor: [] };
+    [false, true].forEach((rotor, sorte) => TAILLES.forEach((taille, rang) => {
+      const cote = taille + 2;
+      const x0 = (sorte * TAILLES.length + rang) * pas, y0 = ligne * pas;
+      c.save();
+      c.translate(x0 + cote / 2, y0 + cote / 2);
+      c.fillStyle = teinte;
+      c.beginPath();
+      if (rotor) {
+        c.globalAlpha = 0.45;
+        c.arc(0, 0, taille / 2, 0, 2 * Math.PI);
+        c.fill();
+        c.globalAlpha = 1;
+        c.beginPath();
+        c.arc(0, 0, taille / 7, 0, 2 * Math.PI);
+      } else {
+        FORME.forEach(([u, v], k) => (k ? c.lineTo(u * taille, v * taille) : c.moveTo(u * taille, v * taille)));
+        c.closePath();
+      }
+      c.fill();
+      c.restore();
+      (rotor ? jeu.rotor : jeu.avion).push({ atlas, x0, y0, taille, cote });
+    }));
+    return jeu;
+  });
+  return vignettes;
+}
+function choisirVignette(jeu, rotor, taille) {
+  const liste = rotor ? jeu.rotor : jeu.avion;
+  for (const v of liste) if (v.taille >= taille * 0.9) return v;
+  return liste[liste.length - 1];
+}
 const HEURES_PAR_S = 0.8; // vitesse du timelapse : 24 heures en 30 secondes
 const RAD = Math.PI / 180;
 const RAYON_KM = 500;
@@ -538,7 +621,7 @@ const VILLES = {
 // joue qu'une fois par visite, et le globe, l'heure rejouee, l'avion suivi
 // et le mode restent ou le visiteur les a laisses.
 const memoire = {
-  intro: false, vue: null, t: 0, enPause: null, zoom: 1,
+  intro: false, vue: null, t: 0, enPause: null, zoom: 1, zoomVoulu: 1,
   suivi: null, camera: false, mode: 'releve', pos: 0, lecture: true,
 };
 let terres = null, terresPretes = null;
@@ -781,6 +864,8 @@ export default function (component) {
   const lat = Float32Array.from(lat0);
   const vLat = new Float32Array(N);
   const vLon = new Float32Array(N);
+  const capN = new Float32Array(N), capE = new Float32Array(N);
+  const env = Int16Array.from(data.env || []);
   const haut = new Float32Array(N);
   const sx = new Float32Array(N), sy = new Float32Array(N);
   const tx = new Float32Array(N), ty = new Float32Array(N);
@@ -791,12 +876,16 @@ export default function (component) {
     const cap = data.cap[i] * RAD;
     const deg = (data.vit[i] / 60) * parSeconde; // degres de grand cercle par seconde
     vLat[i] = deg * Math.cos(cap);
+    capN[i] = Math.cos(cap); capE[i] = Math.sin(cap);
     vLon[i] = deg * Math.sin(cap);
     const a = data.alt[i];
     haut[i] = hauteur(a);
     listes[a < 0 ? 3 : a < 10000 ? 2 : a < 28000 ? 1 : 0].push(i);
   }
   const groupes = listes.map((l) => Int32Array.from(l));
+  preparerVignettes();
+  const classeDe = new Uint8Array(N);
+  listes.forEach((l, g) => { for (const i of l) classeDe[i] = g; });
   const classe = (altFt) => (altFt < 0 ? 3 : altFt < 10000 ? 2 : altFt < 28000 ? 1 : 0);
 
   // -- La ville repere : son cercle de 500 km et les avions dedans ---------
@@ -1071,14 +1160,88 @@ export default function (component) {
       }
       ctx.stroke();
     }
+    // Chaque avion a sa taille reelle (exageree), oriente selon son cap :
+    // une silhouette pour un avion, un disque pour le rotor d'un helicoptere,
+    // le point neutre pour un type inconnu ou trop petit pour se lire.
+    //
+    // Les silhouettes sont des VIGNETTES dessinees une fois (voir vignettes),
+    // recopiees tournees : remplir des milliers de petits polygones lisses
+    // coutait 100 ms par image au navigateur, recopier une image presque rien.
     ctx.globalAlpha = 0.95;
-    const tete = Math.max(1.4, r / 260), mi = tete / 2;
+    const tete = Math.max(1.4, r / 260);
+    const parDm = r / ECHELLE / 10;
+    const M = 40;
+    // Premier passage : qui merite une silhouette ? Au-dela d'un budget, ce
+    // sont les plus grands avions a l'ecran ; les autres restent des points.
+    const candidats = [], petits = [];
+    histogramme.fill(0);
+    for (let i = 0; i < N; i++) {
+      if (!vu[i]) continue;
+      const x = sx[i], y = sy[i];
+      if (x < -M || x > W + M || y < -M || y > H + M) continue;
+      const e = env[i];
+      const ae = e < 0 ? -e : e;
+      if (e === 0 || ae * parDm < SILHOUETTE_MIN) { petits.push(i); continue; }
+      candidats.push(i);
+      histogramme[Math.min(ae, 1023)] += 1;
+    }
+    // Seuil strict : les ex aequo (tous les A320 et 737 ont presque la meme
+    // envergure) passent ensemble, ou restent ensemble des points.
+    let seuil = 0;
+    if (candidats.length > BUDGET) {
+      let cumul = 0;
+      for (seuil = 1023; seuil > 0; seuil--) {
+        if (cumul + histogramme[seuil] > BUDGET) break;
+        cumul += histogramme[seuil];
+      }
+    }
+    const grands = [];
+    for (const i of candidats) {
+      const e = env[i];
+      if ((e < 0 ? -e : e) <= seuil) petits.push(i); else grands.push(i);
+    }
+    // Les points d'abord, les silhouettes par-dessus.
     for (let g = 3; g >= 0; g--) {
       ctx.fillStyle = TEINTES[g];
       ctx.beginPath();
-      for (const i of groupes[g]) if (vu[i]) ctx.rect(sx[i] - mi, sy[i] - mi, tete, tete);
+      for (const i of petits) {
+        if (classeDe[i] !== g) continue;
+        const e = env[i];
+        const c = e === 0 ? tete : Math.max(1.4, Math.abs(e) * parDm * 0.6), m = c / 2;
+        ctx.rect(sx[i] - m, sy[i] - m, c, c);
+      }
       ctx.fill();
     }
+    for (const i of grands) {
+      const e = env[i];
+      const ae = e < 0 ? -e : e;
+      const taille = ae * parDm;
+      const x = sx[i], y = sy[i];
+      const v = choisirVignette(vignettes[classeDe[i]], e < 0, taille);
+      const k = taille / v.taille * dpr;
+      if (e < 0) {
+        ctx.setTransform(k, 0, 0, k, dpr * x, dpr * y);
+      } else {
+        // Le cap a l'ecran : de la traine vers l'avion, deja projetee.
+        let dx = x - tx[i], dy = y - ty[i];
+        let n = Math.sqrt(dx * dx + dy * dy);
+        if (n < 1e-3) {
+          // Avion immobile (vitesse inconnue) : le cap, projete ici.
+          const p = lat[i] * RAD, l = lon[i] * RAD;
+          const sp = Math.sin(p), cp = Math.cos(p), sl = Math.sin(l), cl = Math.cos(l);
+          const TX = -sl * capE[i] - sp * cl * capN[i];
+          const TY = cl * capE[i] - sp * sl * capN[i];
+          const TZ = cp * capN[i];
+          dx = TX * b[0] + TY * b[1] + TZ * b[2];
+          dy = -(TX * b[3] + TY * b[4] + TZ * b[5]);
+          n = Math.sqrt(dx * dx + dy * dy) || 1;
+        }
+        const c = dx / n * k, s2 = dy / n * k;
+        ctx.setTransform(c, s2, -s2, c, dpr * x, dpr * y);
+      }
+      ctx.drawImage(v.atlas, v.x0, v.y0, v.cote, v.cote, -v.cote / 2, -v.cote / 2, v.cote, v.cote);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;
   };
 
@@ -1225,7 +1388,8 @@ export default function (component) {
       }
       ctx.strokeStyle = 'rgba(6,11,16,0.85)';
       ctx.lineWidth = 4;
-      ctx.beginPath(); ctx.arc(sx[i], sy[i], 8, 0, 2 * Math.PI); ctx.stroke();
+      const anneauR = Math.max(8, Math.abs(env[i]) * r / ECHELLE / 10 * 0.7);
+      ctx.beginPath(); ctx.arc(sx[i], sy[i], anneauR, 0, 2 * Math.PI); ctx.stroke();
       ctx.strokeStyle = '#F2F4F1';
       ctx.lineWidth = 1.5;
       ctx.stroke();
@@ -1283,7 +1447,8 @@ export default function (component) {
   const LEGENDE_RELEVE = () => {
     let texte = 'Relevé du ' + data.releve + ', rejoué en accéléré : une seconde à l\'écran, ' +
       'dix minutes de vol. Chaque avion repart de sa position mesurée et suit son cap à sa vitesse, ' +
-      'à une hauteur qui dit son altitude';
+      'à une hauteur qui dit son altitude. Sa taille est celle de son envergure, exagérée, ' +
+      'la même échelle pour tous';
     texte += data.t ? ', et la nuit avance avec l\'heure rejouée.' : '.';
     if (ici.nom) {
       texte += ' Le globe s\'ouvre au-dessus de ' + ici.nom + ', la ville repère de votre ' +
@@ -1378,6 +1543,8 @@ export default function (component) {
     if (infos && infos.immat) lignes.push(ligne('Immatriculation', infos.immat));
     if (infos && infos.annee) lignes.push(ligne('Construit en', String(infos.annee)));
     const alt = data.alt[choisi];
+    const e = env[choisi];
+    if (e) lignes.push(ligne(e > 0 ? 'Envergure' : 'Rotor', String(Math.abs(e) / 10).replace('.', ',') + ' m'));
     lignes.push(ligne('Altitude', alt >= 0 ? formater(alt) + ' ft' : 'inconnue'));
     lignes.push(ligne('Vitesse', data.vit[choisi] + ' kt'));
     lignes.push(ligne('Cap', data.cap[choisi] + '°'));
@@ -1421,7 +1588,8 @@ export default function (component) {
     }
   };
   if (memoire.t > 0) avancer(memoire.t);
-  const cibleZoom = () => (mode !== 'temps' && choisi >= 0 && memoire.camera ? ZOOM_SUIVI : 1);
+  const cibleZoom = () => (mode !== 'temps' && choisi >= 0 && memoire.camera
+    ? Math.max(ZOOM_SUIVI, memoire.zoomVoulu) : memoire.zoomVoulu);
   const etape = (ts) => {
     if (!actif) return;
     raf = requestAnimationFrame(etape);
@@ -1528,6 +1696,7 @@ export default function (component) {
   const revenir = () => {
     elan.lon = elan.lat = 0;
     memoire.camera = false;
+    memoire.zoomVoulu = 1;
     if (calme) { vue.lon = vise.lon; vue.lat = vise.lat; sale = true; }
     else {
       trajet = { de: { lon: vue.lon, lat: vue.lat, zoom }, vers: { lon: vise.lon, lat: vise.lat, zoom: 1 },
@@ -1537,6 +1706,18 @@ export default function (component) {
     toile.focus({ preventScroll: true });
   };
   recentrer.addEventListener('click', revenir);
+  const zoomer = (facteur) => {
+    interrompre();
+    // Depuis le zoom du suivi, le premier clic part de ce qu'on voit.
+    const depart = Math.max(memoire.zoomVoulu, cibleZoom());
+    memoire.zoomVoulu = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, depart * facteur));
+    deplace();
+    sale = true;
+  };
+  const rapprocher = () => zoomer(1.6);
+  const eloigner = () => zoomer(1 / 1.6);
+  $('.rapprocher').addEventListener('click', rapprocher);
+  $('.eloigner').addEventListener('click', eloigner);
   const fermer = () => { choisir(-1); toile.focus({ preventScroll: true }); };
   fiche.querySelector('.f-fermer').addEventListener('click', fermer);
 
@@ -1563,7 +1744,8 @@ export default function (component) {
     const titre = document.createElement('b');
     titre.textContent = data.ind[i] || 'Indicatif inconnu';
     const alt = data.alt[i];
-    const detail = document.createTextNode(
+    const typ = data.typ ? data.typ[i] : '';
+    const detail = document.createTextNode((typ ? typ + ', ' : '') +
       (alt >= 0 ? formater(alt) + ' ft' : 'altitude inconnue') + ', ' + data.vit[i] + ' kt');
     const aide = document.createElement('small');
     aide.textContent = i === choisi ? 'Avion suivi' : 'Cliquez pour le suivre';
@@ -1628,6 +1810,8 @@ export default function (component) {
   const quitter = () => { if (!glisse) bulle.hidden = true; };
   const clavier = (e) => {
     if (e.key === 'Escape' && choisi >= 0) { e.preventDefault(); choisir(-1); return; }
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); rapprocher(); return; }
+    if (e.key === '-') { e.preventDefault(); eloigner(); return; }
     const pas = e.shiftKey ? 30 : 10;
     const sens = { ArrowLeft: [pas, 0], ArrowRight: [-pas, 0], ArrowUp: [0, pas], ArrowDown: [0, -pas] }[e.key];
     if (!sens) return;
@@ -1672,6 +1856,8 @@ export default function (component) {
     boutonTemps.removeEventListener('click', basculerTemps);
     curseur.removeEventListener('input', glisserFrise);
     recentrer.removeEventListener('click', revenir);
+    $('.rapprocher').removeEventListener('click', rapprocher);
+    $('.eloigner').removeEventListener('click', eloigner);
     fiche.querySelector('.f-fermer').removeEventListener('click', fermer);
     toile.removeEventListener('pointerdown', appui);
     toile.removeEventListener('pointermove', bouge);

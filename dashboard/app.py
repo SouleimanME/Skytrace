@@ -78,6 +78,7 @@ for _key in (
 import ciel  # noqa: E402
 import couches  # noqa: E402
 import hall  # noqa: E402
+import memoire  # noqa: E402
 import pays  # noqa: E402
 import recherche  # noqa: E402
 
@@ -90,6 +91,16 @@ from skytrace.warehouse.duck import WAREHOUSE_TIMEZONE  # noqa: E402
 
 SETTINGS = get_settings()
 logger = get_logger("skytrace.dashboard")
+
+
+@st.cache_resource(show_spinner=False)
+def _gardien() -> memoire.Gardien:
+    """Le gardien de la memoire, un seul pour tous les visiteurs."""
+    memoire.regler_allocateur()
+    return memoire.Gardien(st.cache_data.clear, logger)
+
+
+_gardien().passer()
 
 st.set_page_config(
     page_title="SkyTrace · radar ADS-B et copilote IA",
@@ -1521,7 +1532,7 @@ def style_fig(fig, height: int | None = None):
 #: processus, donc la page de tous les visiteurs. Aucune lecture de fichier
 #: hors de l'entrepot, aucune extension installee a la volee.
 LECTURE_DUCKDB = {
-    "memory_limit": os.environ.get("SKYTRACE_DUCKDB_READ_MEMORY", "1GB"),
+    "memory_limit": os.environ.get("SKYTRACE_DUCKDB_READ_MEMORY", "600MB"),
     "threads": 2,
     "autoinstall_known_extensions": False,
     "autoload_known_extensions": False,
@@ -1555,6 +1566,10 @@ def load(sql: str, params: tuple = ()) -> pd.DataFrame:
     ) as connection:
         connection.execute(f"SET TimeZone = '{WAREHOUSE_TIMEZONE}'")
         return connection.execute(sql, list(params)).df()
+
+
+#: Sans donnees a montrer, la page retente a ce rythme.
+REESSAI_S = 15
 
 
 def warehouse_is_ready() -> tuple[bool, str]:
@@ -1675,17 +1690,8 @@ def schema_drift() -> list[str]:
 
 
 def _needs_rebuild() -> bool:
-    import time
-
     duckdb_path = SETTINGS.resolved_duckdb_path
-    if SETTINGS.uses_r2:
-        # Lac distant : on ne peut pas se fier aux fichiers locaux. On
-        # reconstruit si l'entrepôt est absent ou plus vieux que l'intervalle.
-        if not duckdb_path.exists():
-            return True
-        return (time.time() - duckdb_path.stat().st_mtime) > REBUILD_INTERVAL_SECONDS
-
-    # Lac local : reconstruire seulement si un fichier source est plus récent.
+    # Reconstruire seulement si un fichier source est plus récent.
     states = sorted(SETTINGS.states_dir.rglob("*.parquet"))
     if not states:
         return False
@@ -1695,31 +1701,20 @@ def _needs_rebuild() -> bool:
 
 @st.cache_resource(show_spinner="Mise à jour des données...")
 def ensure_warehouse_built(bucket: int) -> None:
-    """Reconstruit les marts à partir du lac (local ou R2) si nécessaire.
+    """Reconstruit les marts à partir du lac LOCAL si nécessaire.
+
+    Jamais sur la démo publique : l'entrepôt y est construit par le collecteur
+    et téléchargé (voir `assurer_entrepot`). Le rebâtir prend de 2 à 4 Go, et
+    le conteneur en a moins de 3 : le site était coupé pour tout le monde.
 
     `bucket` est un compteur temporel : quand il change (toutes les
-    REBUILD_INTERVAL_SECONDS), st.cache_resource rejoue la fonction, ce qui
-    permet au dashboard R2 de capter les nouvelles données sans redéploiement.
+    REBUILD_INTERVAL_SECONDS), st.cache_resource rejoue la fonction.
     Il fait partie de la clé de cache - ne pas le préfixer d'un underscore.
     """
     _ = bucket  # sert uniquement de clé de cache
     import os
     import subprocess
     import sys
-
-    # Demo publique : l'entrepot est construit par le collecteur et publie
-    # sur R2 ; on le TELECHARGE (quelques secondes) au lieu de le reconstruire
-    # (plus de trente minutes en decembre 2026, sur un conteneur qui n'en a ni
-    # la memoire ni le temps). La reconstruction ci-dessous ne sert plus
-    # qu'au tout premier deploiement, avant la premiere publication.
-    if SETTINGS.uses_r2:
-        from skytrace.warehouse import service
-
-        etat = service.telecharger(SETTINGS, SETTINGS.resolved_duckdb_path)
-        if etat == "telecharge":
-            st.cache_data.clear()
-        if etat != "absent":
-            return
 
     manquantes = schema_drift()
     if not manquantes and not _needs_rebuild():
@@ -1826,8 +1821,8 @@ def assurer_entrepot() -> None:
     Sur R2, la mise a jour part en tache de fond (voir
     `service.TelechargementDeFond`) : la page sert le fichier en place. On
     n'attend que s'il n'y a encore rien a montrer, au demarrage du conteneur.
-    En local, ou avant la toute premiere publication, rien ne change : c'est
-    `ensure_warehouse_built` qui construit.
+    En local, c'est `ensure_warehouse_built` qui construit. Sur R2, jamais : si
+    rien n'est encore lisible, la page le dit et reessaie d'elle-meme.
     """
     import time as _time
 
@@ -1843,9 +1838,6 @@ def assurer_entrepot() -> None:
         with st.spinner("Téléchargement des données..."):
             fond.demander()
             fond.attendre()
-        if fond.etat == "absent":
-            # Rien n'a encore ete publie : construction depuis le lac.
-            ensure_warehouse_built(creneau)
 
     # Un nouvel entrepot est en place : les resultats mis en cache decrivent
     # l'ancien. Une seule session vide les caches, une fois par version.
@@ -1960,12 +1952,17 @@ except Exception as exc:  # noqa: BLE001 - dégradation douce, pas de trace
 
 ready, message = warehouse_is_ready()
 if not ready:
-    st.warning(message)
-    st.info(
-        "En attente de la première collecte. Sur le déploiement public, le "
-        "workflow *Collecte planifiée* remplit le lac dans l'heure ; "
-        "on peut aussi le déclencher manuellement depuis l'onglet Actions.",
-    )
+    st.info(f"{message} La page réessaie toute seule, dans quelques secondes.")
+
+    def _reessayer() -> None:
+        try:
+            assurer_entrepot()
+        except Exception as exc:  # noqa: BLE001 - la tentative suivante dira
+            logger.warning("Entrepôt toujours indisponible : %s", exc)
+        if warehouse_is_ready()[0]:
+            st.rerun()
+
+    st.fragment(run_every=REESSAI_S)(_reessayer)()
     st.stop()
 
 # ---------------------------------------------------------------------------
@@ -6149,6 +6146,7 @@ def veiller_les_donnees() -> None:
     """
     import time as _time
 
+    _gardien().passer()
     # Passage exécuté au sein du rendu complet de la page : celle-ci vient
     # d'être dessinée, rien à comparer. Relancer d'ici, quand le corps a
     # échoué, relancerait la page en boucle.

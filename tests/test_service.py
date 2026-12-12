@@ -243,3 +243,31 @@ def test_un_echec_est_garde_et_le_suivant_l_efface():
 
 def test_attendre_sans_telechargement_rend_la_main():
     service.TelechargementDeFond(lambda: "a_jour", intervalle_s=120).attendre(0.1)
+
+
+def test_une_panne_de_r2_n_est_pas_une_absence(settings, tmp_path, monkeypatch):
+    """Prise pour « rien de publie », elle lancait une reconstruction complete."""
+
+    class Panne:
+        def open_input_stream(self, _chemin):
+            raise OSError("R2 injoignable")
+
+    monkeypatch.setattr(service, "_stockage", lambda _settings: (Panne(), "racine"))
+    with pytest.raises(OSError, match="injoignable"):
+        service.telecharger(settings, tmp_path / "x.duckdb")
+
+
+def test_apres_un_echec_on_reessaie_vite():
+    horloge = HorlogeReglable()
+
+    def telecharger():
+        raise OSError("R2 injoignable")
+
+    fond = service.TelechargementDeFond(telecharger, intervalle_s=120, horloge=horloge)
+    assert fond.demander()
+    fond.attendre(5)
+    horloge.t += 5
+    assert not fond.demander(), "pas de martelage"
+    horloge.t += 6
+    assert fond.demander()
+    fond.attendre(5)

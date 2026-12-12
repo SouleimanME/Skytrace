@@ -64,7 +64,7 @@ SESSION_THREADS = 2
 #: Memoire RESIDENTE au-dela de laquelle le processus de la requete est tue.
 #: Au-dessus de la limite de DuckDB, qui doit avoir le temps de refuser
 #: proprement une requete seulement trop gourmande.
-PROCESSUS_OCTETS_MAX = 800_000_000
+PROCESSUS_OCTETS_MAX = 750_000_000
 
 #: Taille d'un resultat. Le visiteur en lit quelques ecrans, le modele moins.
 RESULTAT_OCTETS_MAX = 16_000_000
@@ -72,9 +72,13 @@ RESULTAT_OCTETS_MAX = 16_000_000
 #: Temps accorde au demarrage du processus, en plus du delai de la requete.
 DEMARRAGE_SECONDES = 15.0
 
-#: Requetes executees en meme temps, tous visiteurs confondus. Les autres
-#: attendent leur tour : deux plafonds memoire, pas dix.
-PLACES = threading.BoundedSemaphore(2)
+#: Une requete a la fois, tous visiteurs confondus ; les autres attendent leur
+#: tour. Le conteneur de la demo tient le site ET un plafond, pas plusieurs.
+PLACES = threading.BoundedSemaphore(1)
+
+#: Les petites bases en memoire du site (analyse, conversion) : sans reglage,
+#: DuckDB lancerait un fil par coeur de la machine hote a chaque appel.
+PETITE_BASE = {"memory_limit": "256MB", "threads": 1}
 
 MESSAGE_MEMOIRE = (
     "Mémoire insuffisante pour cette requête. Agréger avant de joindre, ou restreindre la période."
@@ -122,7 +126,7 @@ def validate(sql: str) -> str:
             f"Requête trop longue ({len(texte)} caractères, maximum {MAX_QUERY_CHARS})."
         )
 
-    with duckdb.connect() as analyseur:
+    with duckdb.connect(config=PETITE_BASE) as analyseur:
         brut = analyseur.execute("select json_serialize_sql(?)", [texte]).fetchone()[0]
     analyse = json.loads(brut)
 
@@ -256,7 +260,7 @@ def _executer(base: str, sql: str, delai: float) -> pd.DataFrame:
         table = flux.read_all()
     # DuckDB convertit, et non pyarrow : les types du tableau restent ceux que
     # rendait `execute(...).df()`.
-    with duckdb.connect() as conversion:
+    with duckdb.connect(config=PETITE_BASE) as conversion:
         conversion.execute("SET TimeZone = 'UTC'")
         return conversion.from_arrow(table).df()
 

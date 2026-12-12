@@ -358,12 +358,16 @@ def _elaguer(fs: FileSystem, racine: str, *, garder: str) -> None:
 # Telechargement (cote tableau de bord)
 # ---------------------------------------------------------------------------
 def lire_manifeste(settings: Settings) -> dict | None:
-    """Manifeste publie, ou None si aucun entrepot de service n'a encore ete publie."""
+    """Manifeste publie, ou None si aucun entrepot de service n'a encore ete publie.
+
+    Une panne de lecture LEVE : la confondre avec « rien n'est publie » faisait
+    reconstruire tout l'entrepot par le site, qui n'en a pas la memoire.
+    """
     fs, racine = _stockage(settings)
     try:
         with fs.open_input_stream(f"{racine}/{MANIFESTE}") as flux:
             return json.loads(flux.read())
-    except (FileNotFoundError, OSError):
+    except FileNotFoundError:
         return None
 
 
@@ -416,6 +420,10 @@ def telecharger(settings: Settings, destination: Path) -> str:
     marque.write_text(json.dumps(manifeste), encoding="utf-8")
     logger.info("Entrepot de service telecharge : %s", manifeste["cle"])
     return "telecharge"
+
+
+#: Apres un echec, une nouvelle tentative est permise au bout de ce delai.
+REESSAI_S = 10.0
 
 
 class TelechargementDeFond:
@@ -485,4 +493,7 @@ class TelechargementDeFond:
             self.erreur = None
         except Exception as exc:  # noqa: BLE001 - un fil ne doit pas mourir en silence
             self.erreur = f"{type(exc).__name__}: {exc}"
+            # Un hoquet de R2 ne doit pas laisser une page sans donnees deux
+            # minutes : on pourra reessayer vite.
+            self._derniere = self._horloge() - max(0.0, self._intervalle_s - REESSAI_S)
             logger.warning("Telechargement de l'entrepot de service impossible : %s", exc)

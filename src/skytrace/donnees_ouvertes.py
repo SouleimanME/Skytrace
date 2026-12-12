@@ -128,7 +128,12 @@ def construire_base(entrepot: Path, cible: Path) -> dict[str, int]:
     provisoire.unlink(missing_ok=True)
     comptes: dict[str, int] = {}
     try:
-        with duckdb.connect(str(provisoire)) as connexion:
+        # Sans plafond, DuckDB vise 80 % de la memoire de la machine HOTE et
+        # un fil par coeur : bien plus que le conteneur de la demo.
+        with duckdb.connect(
+            str(provisoire), config={"memory_limit": "400MB", "threads": 2}
+        ) as connexion:
+            connexion.execute("SET preserve_insertion_order = false")
             # ATTACH n'accepte pas de parametre lie. Le chemin vient de la
             # configuration, jamais d'un visiteur ; il est echappe par principe.
             chemin = str(entrepot).replace("'", "''")
@@ -164,7 +169,9 @@ def lecture(base: Path | str) -> duckdb.DuckDBPyConnection:
     suivant quand chacun ouvrait la base a sa facon. Une seule porte, donc.
     """
     connexion = duckdb.connect(
-        str(base), read_only=True, config={"enable_external_access": False, "threads": 2}
+        str(base),
+        read_only=True,
+        config={"enable_external_access": False, "threads": 2, "memory_limit": "400MB"},
     )
     connexion.execute("SET TimeZone = 'UTC'")
     return connexion

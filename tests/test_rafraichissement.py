@@ -43,7 +43,8 @@ def _fragments_relances_seuls() -> set[str]:
 
 
 def test_seule_la_veille_se_relance_toute_seule():
-    assert _fragments_relances_seuls() == {"veiller_les_donnees"}
+    # `_reessayer` ne vit que sur la page sans donnees, jusqu'a leur arrivee.
+    assert _fragments_relances_seuls() == {"veiller_les_donnees", "_reessayer"}
 
 
 def test_le_grise_de_streamlit_est_neutralise():
@@ -91,6 +92,7 @@ def veille():
         "st": FauxStreamlit,
         "assurer_entrepot": assurer_entrepot,
         "version_des_donnees": lambda: etat["version"],
+        "_gardien": lambda: SimpleNamespace(passer=lambda: None),
         "REBUILD_INTERVAL_SECONDS": 600,
         "logger": FauxJournal,
         "live": SimpleNamespace(intervalle_s=lambda _settings: 90),
@@ -228,10 +230,12 @@ def test_sans_entrepot_le_premier_visiteur_attend(entrepot):
     assert entrepot["construits"] == []
 
 
-def test_avant_toute_publication_on_construit(entrepot):
-    entrepot["etat"] = "absent"
+@pytest.mark.parametrize("etat", ["absent", None])
+def test_sur_la_demo_rien_n_est_jamais_reconstruit(entrepot, etat):
+    """Rebatir prend de 2 a 4 Go : le site etait coupe pour tout le monde."""
+    entrepot["etat"] = etat
     entrepot["assurer"]()
-    assert len(entrepot["construits"]) == 1
+    assert entrepot["construits"] == []
 
 
 def test_les_caches_ne_sont_vides_qu_une_fois_par_nouvelle_version(entrepot):

@@ -201,8 +201,13 @@ export default function () {
     const actif = onglets().find((t) => t.getAttribute('aria-selected') === 'true');
     const nom = actif ? actif.textContent.trim() : null;
     doc.querySelectorAll('.dock a[data-hall="onglet"]').forEach((a) => {
-      if (a.dataset.cible === nom) a.setAttribute('aria-current', 'true');
-      else a.removeAttribute('aria-current');
+      if (a.dataset.cible !== nom) { a.removeAttribute('aria-current'); return; }
+      if (a.getAttribute('aria-current') === 'true') return;
+      a.setAttribute('aria-current', 'true');
+      // Bandeau trop etroit : la rubrique courante passe en tete, au lieu de
+      // rester coupee au bord ou cachee sous le bouton de recherche.
+      const dock = a.closest('.dock');
+      if (dock.scrollWidth > dock.clientWidth) dock.scrollLeft = Math.max(0, a.offsetLeft - 12);
     });
   };
 
@@ -211,6 +216,15 @@ export default function () {
     if (genre === 'haut') {
       const haut = doc.querySelector('.st-key-ciel') || doc.querySelector('.block-container');
       if (haut) haut.scrollIntoView({ behavior: doux(), block: 'start' });
+      return;
+    }
+    if (genre === 'avions') {
+      // Le globe ecoute ; s'il n'est pas a l'ecran (autre page), il trouvera
+      // la demande en arrivant. Le texte reste dans le navigateur.
+      window.skytraceRecherche = String(chemin).slice(0, 60);
+      doc.dispatchEvent(new CustomEvent('skytrace:recherche'));
+      if (doc.querySelector('.st-key-ciel')) aller('haut');
+      else { const radar = navigation('Radar'); if (radar) radar.click(); }
       return;
     }
     if (genre === 'lien') {
@@ -244,7 +258,7 @@ export default function () {
     { nom: 'Code source', genre: 'lien', chemin: 'https://github.com/SouleimanME/skytrace',
       voir: 'Le dépôt GitHub du projet, dans un nouvel onglet' },
   ];
-  const GENRES = { onglet: 'Onglet', page: 'Page', haut: 'Action', lien: 'Lien externe' };
+  const GENRES = { onglet: 'Onglet', page: 'Page', haut: 'Action', lien: 'Lien externe', avions: 'Globe' };
   // NFKD : les accents tombent, et le 2 en indice de CO₂ redevient un 2.
   const plat = (s) => String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const rang = (e, q) => {
@@ -280,9 +294,15 @@ export default function () {
     } else champ.removeAttribute('aria-activedescendant');
   };
   const filtrer = () => {
-    const q = plat(champ.value.trim());
-    visibles = toutes.map((e, i) => [rang(e, q), i, e]).filter(([r]) => r >= 0)
-      .sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, , e]) => e);
+    const texte = champ.value.trim(), q = plat(texte);
+    const classees = toutes.map((e, i) => [rang(e, q), i, e]).filter(([r]) => r >= 0);
+    // « Dassault », « Air France », « AFR470 » : apres les rubriques dont le
+    // nom ou le sujet repond, avant celles qui n'ont que les lettres.
+    if (q.length >= 2) {
+      classees.push([3.5, 0, { nom: 'Chercher «\u00a0' + texte + '\u00a0»', genre: 'avions', chemin: texte,
+        voir: 'Compagnie, constructeur ou numéro de vol, parmi les avions du globe' }]);
+    }
+    visibles = classees.sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, , e]) => e);
     liste.replaceChildren();
     if (!visibles.length) {
       const li = doc.createElement('li');
@@ -340,12 +360,13 @@ export default function () {
     champ.type = 'text';
     champ.autocomplete = 'off';
     champ.spellcheck = false;
-    champ.placeholder = 'Carbone, journal, SQL, architecture…';
+    champ.maxLength = 60;
+    champ.placeholder = 'Air France, Dassault, carbone, journal…';
     champ.setAttribute('role', 'combobox');
     champ.setAttribute('aria-expanded', 'true');
     champ.setAttribute('aria-controls', 'palette-liste');
     champ.setAttribute('aria-autocomplete', 'list');
-    champ.setAttribute('aria-label', 'Rechercher une rubrique, une page ou une action');
+    champ.setAttribute('aria-label', 'Rechercher une rubrique, une page ou une compagnie');
     liste = doc.createElement('ul');
     liste.id = 'palette-liste';
     liste.setAttribute('role', 'listbox');
@@ -380,7 +401,11 @@ export default function () {
     champ.focus();
   };
   doc.addEventListener('keydown', (e) => {
-    const cible = e.target && e.target.closest ? e.target : null;
+    // Dans le globe (un Shadow DOM), `target` est le composant entier : la
+    // vraie cible est en tete du chemin, sans quoi « / » tape dans son champ
+    // ouvrait la palette.
+    const vraie = e.composedPath ? e.composedPath()[0] : e.target;
+    const cible = vraie && vraie.closest ? vraie : null;
     const ecrit = cible && cible.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key || '').toLowerCase() === 'k') {
       e.preventDefault();

@@ -287,12 +287,18 @@ def render_turn(
         st.markdown(BYLINE, unsafe_allow_html=True)
         st.markdown(turn["answer"])
 
-    for step in turn.get("steps", []):
+    for rang, step in enumerate(turn.get("steps", [])):
         artefact = step.get("artifact")
         if artefact is not None and artefact.kind == "chart" and not step["is_error"]:
             fig = figure_for(artefact, theme)
             if fig is not None:
-                st.plotly_chart(fig, width="stretch", config=theme.chart_config())
+                # La meme question posee deux fois donne deux fois la meme figure.
+                st.plotly_chart(
+                    fig,
+                    width="stretch",
+                    config=theme.chart_config(),
+                    key=f"figure_{cle}_{rang}",
+                )
 
     if vers_globe is not None and not turn.get("error"):
         import couches
@@ -488,7 +494,11 @@ def page_copilot(
     for i, turn in enumerate(turns):
         render_turn(turn, theme, vers_globe, cle=str(i))
 
-    saisie = st.chat_input(
+    # Posee a la racine, la saisie s'epingle en bas et Streamlit fait defiler la
+    # page jusqu'a elle : utile pour suivre une conversation, mais une page sans
+    # question s'ouvrait alors titre cache. Dans un bloc, elle reste a sa place.
+    hote = st if turns else st.container()
+    saisie = hote.chat_input(
         "Votre question sur le trafic aérien"
         if actif
         else "Copilote non activé sur ce déploiement",
@@ -783,9 +793,10 @@ def page_architecture(theme: Theme) -> None:
               <ul>
                 <li><b>Quatre outils</b> : requête SQL, graphique, lecture d'une table, état
                 du pipeline, avec des schémas stricts côté API.</li>
-                <li><b>Trois verrous sur le SQL</b> : une seule instruction SELECT vérifiée
+                <li><b>Quatre verrous sur le SQL</b> : une seule instruction SELECT vérifiée
                 par le parseur de DuckDB, une connexion en lecture seule sans accès aux
-                fichiers ni au réseau, un délai et un plafond de lignes.</li>
+                fichiers ni au réseau, un délai et un plafond de lignes, et un processus
+                à part, borné en mémoire et sans aucune clé.</li>
                 <li><b>Aucun chiffre inventé</b> : la consigne l'interdit, et chaque requête
                 exécutée reste consultable sous la réponse.</li>
                 <li><b>Un coût suivi</b> : cache de prompt, effort de raisonnement réglé,

@@ -156,7 +156,13 @@ def construire_base(entrepot: Path, cible: Path) -> dict[str, int]:
     return comptes
 
 
-def _lecture(base: Path) -> duckdb.DuckDBPyConnection:
+def lecture(base: Path | str) -> duckdb.DuckDBPyConnection:
+    """Une lecture seule de la base isolee, pour TOUT le code de la page.
+
+    DuckDB refuse deux configurations differentes sur un meme fichier dans un
+    meme processus : le telechargement d'un visiteur faisait tomber la page du
+    suivant quand chacun ouvrait la base a sa facon. Une seule porte, donc.
+    """
     connexion = duckdb.connect(
         str(base), read_only=True, config={"enable_external_access": False, "threads": 2}
     )
@@ -167,7 +173,7 @@ def _lecture(base: Path) -> duckdb.DuckDBPyConnection:
 def colonnes(base: Path, nom: str) -> list[tuple[str, str]]:
     """(colonne, type) d'une table ouverte, dans l'ordre de la table."""
     table(nom)
-    with _lecture(base) as connexion:
+    with lecture(base) as connexion:
         return connexion.execute(
             "select column_name, data_type from duckdb_columns() "
             "where table_name = ? order by column_index",
@@ -180,7 +186,7 @@ def exporter(base: Path, nom: str, format_: str) -> bytes:
     t = table(nom)
     if format_ not in ("parquet", "csv") or (format_ == "csv" and not t.csv):
         raise ValueError(f"format non proposé pour {nom} : {format_}")
-    with _lecture(base) as connexion:
+    with lecture(base) as connexion:
         # `to_arrow_table` et non `fetch_arrow_table`, retire de DuckDB 2.0 :
         # l'export tombait au clic, et la CI etait rouge depuis le 6 decembre.
         donnees = connexion.execute(f'select * from main."{t.nom}"').to_arrow_table()  # noqa: S608

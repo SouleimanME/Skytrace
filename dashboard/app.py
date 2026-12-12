@@ -25,10 +25,12 @@ import json
 import math
 import os
 import sys
-from datetime import UTC, datetime, timedelta
+import zlib
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import duckdb
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -76,6 +78,8 @@ for _key in (
 import ciel  # noqa: E402
 import couches  # noqa: E402
 import hall  # noqa: E402
+import pays  # noqa: E402
+import recherche  # noqa: E402
 
 from skytrace import edition, habitudes, live, meteo, routes, traces, vols  # noqa: E402
 from skytrace.config import get_settings  # noqa: E402
@@ -288,6 +292,14 @@ PHASE_LABELS = {
 }
 
 
+def virgule(valeur: float, decimales: int = 1, signe: str = "") -> str:
+    """Un nombre a la francaise : virgule decimale, jamais le point.
+
+    `signe="+"` force le signe, pour un ecart ou une correlation.
+    """
+    return f"{valeur:{signe}.{decimales}f}".replace(".", ",")
+
+
 def duree_lisible(minutes: int) -> str:
     """Une duree en minutes, ecrite comme on la lit.
 
@@ -297,7 +309,7 @@ def duree_lisible(minutes: int) -> str:
     if minutes < 60:
         return f"{minutes} min"
     heures = minutes / 60
-    return f"{heures:.0f} h" if heures.is_integer() else f"{heures:.1f} h"
+    return f"{heures:.0f} h" if heures.is_integer() else f"{virgule(heures)} h"
 
 
 def cadence_lisible(minutes: int) -> str:
@@ -600,7 +612,7 @@ code{ font-family:'JetBrains Mono',monospace; }
 .journal-sources .src-titre{ font-size:var(--t-xs); color:var(--muted); margin:0 0 var(--s-1); }
 .journal-sources pre{ font-size:11px; line-height:1.4; max-height:16rem; overflow:auto;
   background:var(--ai-soft); padding:var(--s-2); margin:0 0 var(--s-2); }
-.src-table{ border-collapse:collapse; font-size:var(--t-xs); font-variant-numeric:tabular-nums; }
+.src-table{ display:block; max-width:100%; overflow-x:auto; border-collapse:collapse; font-size:var(--t-xs); font-variant-numeric:tabular-nums; }
 .src-table th, .src-table td{ border:none; border-bottom:1px solid var(--line);
   padding:2px var(--s-2) 2px 0; text-align:left; vertical-align:top; }
 .src-table th{ color:var(--muted); font-weight:500; }
@@ -790,6 +802,9 @@ table.liaisons td{ padding:var(--s-1) var(--s-2) var(--s-1) 0; border:0;
   width:100%; justify-content:flex-start; text-align:left;
 }
 [class*="st-key-suggestion_"] button p{ text-align:left; font-size:var(--t-base); line-height:1.45; }
+/* La question entiere : Streamlit coupe les libelles de bouton a une ligne. */
+[class*="st-key-suggestion_"] button :is(div, span, p){
+  white-space:normal; overflow:visible; text-overflow:clip; }
 [class*="st-key-suggestion_"] button strong{
   display:block; color:var(--muted); font-size:var(--t-sm); font-weight:500;
   font-stretch:var(--cond); margin-bottom:var(--s-1);
@@ -993,6 +1008,19 @@ a.depart:focus-visible{ outline:2px solid var(--board-hot); outline-offset:-2px;
 .dock .dock-sep{ flex:none; width:1px; align-self:stretch; margin:var(--s-1) var(--s-1);
   background:var(--board-line); }
 .dock a.dock-chercher{ color:var(--board-ink) !important; }
+/* Trop etroit pour tout montrer, le bandeau defile : la recherche, elle,
+   reste collee au bord, sans quoi rien ne disait qu'elle existe. */
+@media (max-width: 1330px){
+  .dock{ padding-right:0; }
+  .dock a.dock-chercher{ position:sticky; right:0; padding-right:var(--s-4); border-radius:0;
+    background:var(--board); box-shadow:-14px 0 14px var(--board); }
+  .dock a.dock-chercher:hover{ background:var(--board-cell); }
+}
+/* Sur telephone : pas de clavier, donc pas de raccourci ; et la place va aux
+   rubriques plutot qu'au nom du site. */
+@media (max-width: 640px){
+  .dock kbd, .dock .dock-nom, .dock .dock-nom + .dock-sep{ display:none; }
+}
 .departs-chercher{ display:inline-flex; align-items:center; gap:var(--s-2);
   color:var(--board-ink) !important; text-decoration:none !important;
   font-size:var(--t-sm); font-weight:600; padding:var(--s-1) var(--s-3);
@@ -1037,6 +1065,12 @@ a.depart:focus-visible{ outline:2px solid var(--board-hot); outline-offset:-2px;
   .palette li{ grid-template-columns:minmax(0,1fr) auto; }
   .palette .p-voir{ grid-column:1 / -1; grid-row:2; white-space:normal; }
 }
+
+/* Les pastilles de filtre passent a la ligne : elles defilaient dans une
+   rangee sans barre, et « inconnu » restait hors de vue. */
+.st-key-filtres [data-testid="stButtonGroup"] [role="radiogroup"],
+.st-key-filtres [data-testid="stButtonGroup"] [role="group"]{
+  flex-wrap:wrap; overflow:visible; -webkit-mask-image:none; mask-image:none; }
 
 /* Un saut vers les onglets ou le titre s'arrete sous l'en-tete fixe. */
 [data-testid="stTabs"], .st-key-ciel{ scroll-margin-top:84px; }
@@ -1401,6 +1435,31 @@ def chart_config() -> dict:
     return {"displayModeBar": False, "responsive": True}
 
 
+#: Plotly ecrit ses dates en anglais (« Oct 18 »), et Streamlit ne livre pas
+#: sa traduction : des dates en chiffres, dans l'ordre francais, s'en passent.
+DATES_FRANCAISES = [
+    {"dtickrange": [None, 86_399_999], "value": "%H h\n%d/%m"},
+    {"dtickrange": [86_400_000, "M1"], "value": "%d/%m\n%Y"},
+    {"dtickrange": ["M1", None], "value": "%m/%Y"},
+]
+
+
+def dates_en_francais(fig) -> None:
+    """Axe horizontal et infobulles en « 18/10 », quand l'axe porte des dates."""
+
+    def est_une_date(valeurs) -> bool:
+        if valeurs is None or len(valeurs) == 0:
+            return False
+        premiere = next((v for v in valeurs if not pd.isna(v)), None)
+        return isinstance(premiere, date | np.datetime64)
+
+    if not any(est_une_date(getattr(trace, "x", None)) for trace in fig.data):
+        return
+    if fig.layout.xaxis.tickformat or fig.layout.xaxis.type == "category":
+        return
+    fig.update_xaxes(tickformatstops=DATES_FRANCAISES, hoverformat="%d/%m/%Y %H:%M")
+
+
 def style_fig(fig, height: int | None = None):
     """Applique le thème du tableau de bord à une figure Plotly.
 
@@ -1433,7 +1492,10 @@ def style_fig(fig, height: int | None = None):
             "bordercolor": TOKENS["text"],
             "font": {"family": "Archivo, sans-serif", "size": 13, "color": TOKENS["text"]},
         },
+        # Virgule decimale et espace des milliers, sur les axes et au survol.
+        separators=", ",
     )
+    dates_en_francais(fig)
     # Le titre n'est stylé QUE s'il existe. Toucher au titre d'une figure qui
     # n'en a pas (via `title_font` ou `title={"text": None}`) fait afficher à
     # Plotly le littéral "undefined" au-dessus du graphe : côté JavaScript,
@@ -1498,7 +1560,9 @@ def load(sql: str, params: tuple = ()) -> pd.DataFrame:
 def warehouse_is_ready() -> tuple[bool, str]:
     path = SETTINGS.resolved_duckdb_path
     if not path.exists():
-        return False, f"Entrepôt introuvable : {path}"
+        # Le chemin va au journal, pas au visiteur.
+        logger.warning("Entrepôt introuvable : %s", path)
+        return False, "Les données ne sont pas encore là."
     try:
         load("select 1 from marts.fct_aircraft_positions limit 1")
     except duckdb.IOException:
@@ -1587,7 +1651,9 @@ def schema_drift() -> list[str]:
 
     manquantes: list[str] = []
     try:
-        with duckdb.connect(str(chemin), read_only=True) as connection:
+        # La configuration de `load` : deux reglages differents sur un meme
+        # fichier sont refuses par DuckDB, et la derive passerait inapercue.
+        with duckdb.connect(str(chemin), read_only=True, config=LECTURE_DUCKDB) as connection:
             for table, colonnes in REQUIRED_COLUMNS.items():
                 presentes = {
                     ligne[0]
@@ -1820,7 +1886,7 @@ def section(titre: str, rendu, *args, **kwargs) -> bool:
     except duckdb.IOException:
         # L'entrepot est en cours de reecriture par une autre session. Ce
         # n'est pas une panne, c'est une seconde a attendre.
-        st.info(f"« {titre} » : entrepot en cours de mise a jour, reessayer dans un instant.")
+        st.info(f"« {titre} » : entrepôt en cours de mise à jour, réessayer dans un instant.")
     except Exception as exc:  # noqa: BLE001 - la contagion est le vrai danger
         # Le type de l'erreur pour le visiteur, la trace pour le journal du
         # serveur. Une trace affichee publiquement donnerait chemins, versions
@@ -1862,7 +1928,10 @@ def graphique(figure, cle: str, titre: str) -> None:
     ce que le modèle lit en premier. La lecture part des données de la figure
     elle-même : voir src/skytrace/agent/lecture.py.
     """
-    st.plotly_chart(figure, width="stretch", config=chart_config())
+    # Une clef explicite : sans elle, Streamlit en tire une du contenu, et deux
+    # graphiques identiques (le meme avion suivi sur le globe ET choisi sur la
+    # carte) faisaient echouer toute la section.
+    st.plotly_chart(figure, width="stretch", config=chart_config(), key=f"graphique_{cle}")
     copilote.render_lecture(figure, cle, titre)
 
 
@@ -1886,7 +1955,8 @@ RAFRAICHISSEMENT_S = 60
 try:
     assurer_entrepot()
 except Exception as exc:  # noqa: BLE001 - dégradation douce, pas de trace
-    st.warning(f"Entrepôt pas encore disponible : {exc}")
+    logger.exception("Construction de l'entrepôt impossible")
+    st.warning(f"Entrepôt pas encore disponible ({type(exc).__name__}).")
 
 ready, message = warehouse_is_ready()
 if not ready:
@@ -1906,7 +1976,7 @@ FILTER_LABELS = {
     "flight_phase": "Phase",
     "manufacturer_group": "Constructeur",
     "origin_country": "Pays",
-    "airline_name": "Compagnie",
+    "airline_name": "Compagnie ou constructeur",
 }
 
 
@@ -1922,7 +1992,7 @@ def active_filters() -> dict[str, str]:
 
 
 #: Libelle de la valeur "aucun filtre" dans les listes longues.
-TOUS = {"origin_country": "Tous les pays", "airline_name": "Toutes les compagnies"}
+TOUS = {"origin_country": "Tous les pays"}
 
 
 def _options_de_filtre() -> dict[str, list[str]]:
@@ -1941,11 +2011,6 @@ def _options_de_filtre() -> dict[str, list[str]]:
         "where manufacturer_group is not null "
         "group by 1 order by manufacturer_group in ('Autre', 'Inconnu'), count(*) desc"
     )["manufacturer_group"].tolist()
-    airlines = load(
-        "select airline_name, sum(distinct_aircraft) n "
-        "from marts.fct_airline_airport_activity where airline_name is not null "
-        "group by 1 order by n desc limit 40"
-    )["airline_name"].tolist()
     choix = {
         # Dans l'ordre de la legende de la carte, pas dans l'ordre alphabetique.
         "flight_phase": sorted(
@@ -1953,10 +2018,55 @@ def _options_de_filtre() -> dict[str, list[str]]:
             key=lambda v: list(PHASE_LABELS).index(v) if v in PHASE_LABELS else 99,
         ),
         "manufacturer_group": makers,
-        "origin_country": list(options["pays"]),
-        "airline_name": airlines,
+        "origin_country": sorted((v for v in options["pays"] if v), key=pays.cle_de_tri),
     }
     return {k: [v for v in valeurs if v is not None] for k, valeurs in choix.items()}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _noms_de_compagnies() -> dict[str, str]:
+    """Trois lettres OACI -> compagnie, pour lire celle d'un vol dans son indicatif."""
+    lignes = load(
+        "select airline_icao, airline_name from marts.dim_airline "
+        "where airline_icao is not null and airline_name is not null"
+    )
+    return dict(zip(lignes["airline_icao"], lignes["airline_name"], strict=True))
+
+
+def render_recherche_compagnie(positions: pd.DataFrame) -> None:
+    """Champ « Compagnie ou constructeur » : toutes celles du relevé affiché.
+
+    La liste se limitait aux quarante premières compagnies : Dassault, ou une
+    petite compagnie, n'y figuraient pas. Elle porte désormais tous les noms
+    présents sur la carte, du plus au moins fréquent, et retrouve « Air
+    France » quand on tape « AirFrance ».
+    """
+    filters = active_filters()
+    presents = recherche.noms_presents(positions)
+    courant = filters.get("airline_name")
+    choix = list(presents)
+    # La compagnie choisie peut quitter le ciel d'un relevé à l'autre : le
+    # filtre reste celui que le visiteur a posé, il ne disparaît pas seul.
+    if courant and courant not in presents:
+        choix.insert(0, courant)
+
+    def libelle(nom: str) -> str:
+        genre = presents.get(nom)
+        return nom if genre in (None, "compagnie") else f"{nom} ({genre})"
+
+    st.selectbox(
+        FILTER_LABELS["airline_name"],
+        options=choix,
+        index=choix.index(courant) if courant else None,
+        format_func=libelle,
+        placeholder="Air France, Dassault, KLM…",
+        key="filter_airline_name",
+    )
+    valeur = st.session_state.get("filter_airline_name")
+    if valeur is None:
+        filters.pop("airline_name", None)
+    else:
+        filters["airline_name"] = valeur
 
 
 def render_filters(positions: pd.DataFrame) -> None:
@@ -1999,17 +2109,22 @@ def render_filters(positions: pd.DataFrame) -> None:
                 lire(dimension)
 
         longues = st.columns(3, gap="large", vertical_alignment="bottom")
-        for colonne, dimension in zip(longues[:2], ("origin_country", "airline_name"), strict=True):
-            with colonne:
-                courant = filters.get(dimension)
-                st.selectbox(
-                    FILTER_LABELS[dimension],
-                    options=choix[dimension],
-                    index=choix[dimension].index(courant) if courant in choix[dimension] else None,
-                    placeholder=TOUS[dimension],
-                    key=f"filter_{dimension}",
-                )
-                lire(dimension)
+        with longues[0]:
+            render_recherche_compagnie(positions)
+        with longues[1]:
+            dimension = "origin_country"
+            courant = filters.get(dimension)
+            if courant and courant not in choix[dimension]:
+                choix[dimension].insert(0, courant)
+            st.selectbox(
+                FILTER_LABELS[dimension],
+                options=choix[dimension],
+                index=choix[dimension].index(courant) if courant else None,
+                format_func=pays.en_francais,
+                placeholder=TOUS[dimension],
+                key=f"filter_{dimension}",
+            )
+            lire(dimension)
         with longues[2]:
             render_recherche_vol(apply_filters(positions))
         if filters and st.button(
@@ -2069,7 +2184,7 @@ def aircraft_photo(icao24: str) -> dict | None:
     return None if photo is None else photo.__dict__
 
 
-def selection_scope(positions: pd.DataFrame) -> str:
+def selection_scope(positions: pd.DataFrame) -> str | None:
     """Empreinte du contenu affiché sur la carte.
 
     Sert de clé au composant. Streamlit mémorise une sélection comme un RANG
@@ -2083,7 +2198,10 @@ def selection_scope(positions: pd.DataFrame) -> str:
     if positions.empty:
         return None
     snapshot = positions["snapshot_at"].iloc[0]
-    return f"{snapshot:%Y%m%d%H%M%S}_{len(positions)}"
+    # Les appareils eux-memes, pas seulement leur nombre : deux compagnies de
+    # quarante avions donnaient la meme cle, donc la fiche d'un autre avion.
+    appareils = zlib.crc32("".join(positions["aircraft_icao24"].astype(str)).encode())
+    return f"{snapshot:%Y%m%d%H%M%S}_{len(positions)}_{appareils:08x}"
 
 
 @st.cache_data(ttl=90, show_spinner=False)
@@ -2292,13 +2410,27 @@ def aeroport_proche(lat: float, lon: float, rayon_km: float = RAYON_DECOLLAGE_KM
     return {"code": str(code), "ville": ville or str(ligne["airport_label"])}
 
 
+def _posterieur(decollage: datetime, releve) -> bool:
+    """Le décollage est-il postérieur au relevé affiché ?
+
+    La trace est celle de maintenant, la position peut dater d'une heure : un
+    avion posé puis reparti entre les deux porterait, sur sa fiche, l'heure de
+    décollage du vol SUIVANT. Deux minutes de tolérance, l'écart des horloges.
+    """
+    if releve is None or pd.isna(releve):
+        return False
+    instant = pd.Timestamp(releve)
+    instant = instant.tz_localize(UTC) if instant.tzinfo is None else instant
+    return pd.Timestamp(decollage) > instant + timedelta(minutes=2)
+
+
 def depart_observe(avion: dict | None) -> dict | None:
     """Le decollage du vol en cours vu par adsb.lol, et son aeroport s'il est reconnu."""
     icao = traces.icao_valide(avion.get("aircraft_icao24")) if avion else None
     if not icao or avion.get("flight_phase") == "sol":
         return None
     trouve = decollage_de(icao)
-    if not trouve:
+    if not trouve or _posterieur(trouve["instant"], avion.get("snapshot_at")):
         return None
     vu = trouve["vu"]
     return {
@@ -2703,7 +2835,7 @@ def render_aircraft_card(
             "Constructeur": value("manufacturer", "") or value("manufacturer_group"),
             "Modèle": value("model"),
             "Exploitant": operator or "-",
-            "Pays d'immatriculation": value("origin_country"),
+            "Pays d'immatriculation": pays.en_francais(value("origin_country")),
             "Phase de vol": phase_label(value("flight_phase")),
             "Adresse OACI 24 bits": icao24 or "-",
         }
@@ -2800,7 +2932,7 @@ def render_signal_section() -> None:
         bas.metric("9e décile", f"{fraicheur['p90']:.0f} s")
         haut, bas = st.columns(2)
         haut.metric("99e centile", f"{fraicheur['p99']:.0f} s")
-        bas.metric("Écartées", f"{100 * fraicheur['part_perimee']:.2f} %")
+        bas.metric("Écartées", f"{virgule(100 * fraicheur['part_perimee'], 2)} %")
 
         distribution = load(
             """
@@ -2922,7 +3054,7 @@ def render_fleet_age() -> None:
         f"de **{plus_jeune['age_moyen']:.0f} ans** ({plus_jeune['compagnie']}) à "
         f"**{plus_vieille['age_moyen']:.0f} ans** ({plus_vieille['compagnie']}), "
         + (
-            f"soit un facteur {plus_vieille['age_moyen'] / plus_jeune['age_moyen']:.1f}. "
+            f"soit un facteur {virgule(plus_vieille['age_moyen'] / plus_jeune['age_moyen'])}. "
             if plus_jeune["age_moyen"]
             else ""
         )
@@ -2934,10 +3066,15 @@ def render_fleet_age() -> None:
     )
 
 
-def apply_filters(frame: pd.DataFrame) -> pd.DataFrame:
-    """Restreint un tableau de positions aux filtres actifs."""
+def apply_filters(frame: pd.DataFrame, sauf: str | None = None) -> pd.DataFrame:
+    """Restreint un tableau de positions aux filtres actifs (hormis `sauf`)."""
     for dimension, value in active_filters().items():
-        if dimension in frame.columns:
+        if dimension == sauf or dimension not in frame.columns:
+            continue
+        if dimension == "airline_name":
+            # Compagnie, exploitant ou constructeur : voir `recherche`.
+            frame = frame[recherche.masque(frame, value)]
+        else:
             frame = frame[frame[dimension] == value]
     return frame
 
@@ -3071,18 +3208,36 @@ def positions_en_direct() -> tuple[pd.DataFrame | None, live.Direct]:
     return _enrichir_direct(direct.lu_le.isoformat(), direct), direct
 
 
+def choix_obligatoire(libelle: str, options: dict[str, str], key: str, **reglages) -> str:
+    """Un choix segmenté dont une option reste toujours active.
+
+    Recliquer l'option active la désélectionnait : plus rien n'était allumé,
+    alors que la page continuait d'afficher la première. Le clic est annulé.
+    """
+    valeurs = list(options)
+    memoire = f"_{key}_choisi"
+
+    def garder() -> None:
+        if st.session_state.get(key) is None:
+            st.session_state[key] = st.session_state.get(memoire, valeurs[0])
+
+    if st.session_state.get(key) not in valeurs:
+        st.session_state[key] = valeurs[0]
+    choix = st.segmented_control(
+        libelle, options=valeurs, format_func=options.get, key=key, on_change=garder, **reglages
+    )
+    choix = choix if choix in valeurs else valeurs[0]
+    st.session_state[memoire] = choix
+    return choix
+
+
 def render_radar() -> None:
     """Carte du trafic (en direct ou dernier relevé), fiche appareil, phases."""
-    source = (
-        st.segmented_control(
-            "Source de la carte",
-            options=list(SOURCES_CARTE),
-            format_func=SOURCES_CARTE.get,
-            default="direct",
-            key="source_carte",
-            label_visibility="collapsed",
-        )
-        or "direct"
+    source = choix_obligatoire(
+        "Source de la carte",
+        SOURCES_CARTE,
+        key="source_carte",
+        label_visibility="collapsed",
     )
 
     direct_info: live.Direct | None = None
@@ -3129,6 +3284,9 @@ def render_radar() -> None:
               and is_position_stale
             """
         ).iloc[0]["n"]
+    latest_all = latest_all.assign(
+        compagnie_du_vol=recherche.compagnies_du_vol(latest_all["callsign"], _noms_de_compagnies())
+    )
     render_filters(latest_all)
     latest = apply_filters(latest_all)
 
@@ -3136,7 +3294,12 @@ def render_radar() -> None:
 
     with map_column:
         if latest.empty:
-            st.info("Aucune position sur le dernier snapshot.")
+            st.info(
+                "Aucun avion de ce relevé ne correspond à ces filtres. "
+                "« Retirer les filtres » remet tout le trafic sur la carte."
+                if active_filters()
+                else "Aucune position dans ce relevé."
+            )
         else:
             # Chaque appareil est dessine comme une silhouette d'avion orientée
             # selon son cap réel : l'image donne alors les flux (couloirs
@@ -3159,7 +3322,7 @@ def render_radar() -> None:
                     "colour": [PHASE_RGB.get(p, (150, 160, 180)) for p in latest["flight_phase"]],
                     "icon": ICON_NAME,
                     "callsign": latest["callsign"].fillna("(sans indicatif)"),
-                    "origin_country": latest["origin_country"],
+                    "origin_country": latest["origin_country"].map(pays.en_francais),
                     "flight_phase": latest["flight_phase"].map(phase_label),
                     "aircraft_icao24": latest["aircraft_icao24"],
                     "altitude_txt": latest["barometric_altitude_ft"].map(
@@ -3330,10 +3493,7 @@ def render_radar() -> None:
             # Le camembert se calculé sur les données NON filtrées par phase :
             # sinon, cliquer sur "croisiere" ne laisserait qu'une seule part et
             # l'on ne pourrait plus revenir en arriere depuis le graphe.
-            phase_source = latest_all.copy()
-            for dimension, value in active_filters().items():
-                if dimension != "flight_phase" and dimension in phase_source.columns:
-                    phase_source = phase_source[phase_source[dimension] == value]
+            phase_source = apply_filters(latest_all, sauf="flight_phase")
 
             phases = phase_source.groupby("flight_phase").size().reset_index(name="aeronefs")
             phases["libelle"] = phases["flight_phase"].map(phase_label)
@@ -3356,7 +3516,7 @@ def render_radar() -> None:
                 color_discrete_map=PHASE_COLOURS,
                 labels={"aeronefs": "", "libelle": ""},
                 text=[
-                    f"{n:,}".replace(",", " ") + f"  ({p:.0%})"
+                    f"{n:,}".replace(",", " ") + f"  ({100 * p:.0f} %)"
                     for n, p in zip(phases["aeronefs"], phases["part"], strict=True)
                 ],
             )
@@ -3794,7 +3954,8 @@ def render_rankings() -> None:
             limit 12
             """
         )
-        selected_country = active_filters().get("origin_country")
+        selected_country = pays.en_francais(active_filters().get("origin_country"))
+        countries["origin_country"] = countries["origin_country"].map(pays.en_francais)
         chart = px.bar(
             countries.sort_values("positions"),
             x="positions",
@@ -4036,7 +4197,9 @@ def render_fleet() -> None:
             bar.update_traces(
                 marker={
                     "color": [
-                        TOKENS["accent"] if a == selected_airline else TOKENS["blue"]
+                        TOKENS["accent"]
+                        if recherche.correspond(a, selected_airline)
+                        else TOKENS["blue"]
                         for a in here.sort_values("aeronefs")["airline_name"]
                     ],
                     "opacity": 0.9,
@@ -4098,7 +4261,7 @@ def render_fleet() -> None:
                 orientation="h",
                 color_discrete_sequence=[TOKENS["accent"]],
                 labels={"positions": "", "constructeur": ""},
-                text=[f"{p:.1%}" for p in makers.sort_values("positions")["part"]],
+                text=[f"{virgule(100 * p)} %" for p in makers.sort_values("positions")["part"]],
             )
             barres.update_traces(
                 textposition="outside",
@@ -4128,8 +4291,8 @@ def render_fleet() -> None:
             st.caption(
                 f"Part des **positions observées**, pour les seuls appareils "
                 f"rattachés à une compagnie : Airbus et Boeing y pèsent "
-                f"**{duopole:.0%}**. Compté en cellules et toute aviation "
-                f"confondue, le duopole tombe à **{duopole_cellules:.0%}** - non "
+                f"**{100 * duopole:.0f} %**. Compté en cellules et toute aviation "
+                f"confondue, le duopole tombe à **{100 * duopole_cellules:.0f} %** - non "
                 "parce qu'il serait plus faible, mais parce que les Cessna et "
                 "les Piper sont innombrables et volent peu. Les deux chiffres "
                 "sont exacts ; ils répondent à deux questions différentes."
@@ -4226,7 +4389,7 @@ def render_uncertainty() -> None:
     gauche, milieu, droite = st.columns(3)
     gauche.metric(
         "IC à 95 %",
-        f"[{mesure['bas']:+.2f} ; {mesure['haut']:+.2f}]",
+        f"[{virgule(mesure['bas'], 2, '+')} ; {virgule(mesure['haut'], 2, '+')}]",
         help=(
             "Bootstrap par grappes : on retire des AÉROPORTS avec remise, pas "
             "des heures. Les heures d'un même aéroport se ressemblent trop "
@@ -4235,7 +4398,7 @@ def render_uncertainty() -> None:
     )
     milieu.metric(
         "p (par aéroport)",
-        f"{mesure['p']:.3f}" if mesure["p"] >= 0.001 else "< 0,001",
+        virgule(mesure["p"], 3) if mesure["p"] >= 0.001 else "< 0,001",
         help=(
             "Chaque aéroport apporte sa part du lien. Sans lien réel, cette "
             "part serait aussi souvent positive que négative : on inverse son "
@@ -4308,7 +4471,7 @@ def render_air_quality() -> None:
         with left:
             st.metric(
                 "r brut",
-                f"{air_quality['r_naive']:+.2f}",
+                virgule(air_quality["r_naive"], 2, "+"),
                 help=(
                     "Coefficient de corrélation de Pearson entre le nombre "
                     "d'avions et le NO2, par heure. Sans unité, de -1 à +1 "
@@ -4317,7 +4480,7 @@ def render_air_quality() -> None:
             )
             st.metric(
                 "r intra-aéroport",
-                f"{air_quality['r_within']:+.2f}",
+                virgule(air_quality["r_within"], 2, "+"),
                 help=(
                     "Même coefficient, après retrait de la moyenne de chaque "
                     "aéroport. La corrélation brute, positive, tombe à presque "
@@ -4407,7 +4570,7 @@ def render_diurnal_cycle() -> None:
         f"Le trafic culmine vers **{int(pic['heure_locale'])} h** locale et "
         f"tombe au plus bas vers **{int(creux['heure_locale'])} h**, dans un "
         + (
-            f"rapport de **{pic['positions'] / creux['positions']:.1f} pour 1**. "
+            f"rapport de **{virgule(pic['positions'] / creux['positions'])} pour 1**. "
             if creux["positions"]
             else "le creux ne portant aucune position mesurable. "
         )
@@ -4981,13 +5144,13 @@ def render_model_drift() -> None:
             [
                 stat_card(
                     "Accord avec la base",
-                    f"{100 * float(etat['accord']):.1f} %",
+                    f"{virgule(100 * float(etat['accord']))} %",
                     "là où le constructeur est déclaré",
                 ),
                 stat_card(
                     "Part commerciale prédite",
-                    f"{100 * float(etat['part_predite']):.1f} %",
-                    f"{100 * ecart:+.1f} pts vs entraînement",
+                    f"{virgule(100 * float(etat['part_predite']))} %",
+                    f"{virgule(100 * ecart, 1, '+')} pts vs entraînement",
                 ),
                 stat_card(
                     "Trous comblés",
@@ -5034,7 +5197,7 @@ def render_model_drift() -> None:
             + "".join(
                 stat_card(
                     str(ligne["cohorte"]),
-                    f"{float(ligne['fiabilite']):.3f}",
+                    virgule(float(ligne["fiabilite"]), 3),
                     f"{int(ligne['appareils']):,}".replace(",", " ")
                     + f" appareils · {100 * int(ligne['appareils']) / total:.0f} % de la flotte",
                 )
@@ -5081,10 +5244,10 @@ def render_model_drift() -> None:
 
     st.caption(
         f"Modèle entraîné le **{str(etat['version'])[:10]}**, exactitude "
-        f"équilibrée sur son jeu de test : **{float(etat['score_test']):.3f}** "
+        f"équilibrée sur son jeu de test : **{virgule(float(etat['score_test']), 3)}** "
         "toutes cohortes confondues. "
         f"Dernier scoring : {str(etat['score_le'])[:16]} UTC, sur une population "
-        f"commerciale à **{100 * float(etat['part_entrainement']):.1f} %** lors "
+        f"commerciale à **{virgule(100 * float(etat['part_entrainement']))} %** lors "
         "de l'entraînement. **Les désaccords francs ne sont pas tous des erreurs "
         "du modèle** : ils portent surtout sur des hélicoptères Airbus et des "
         "jets d'affaires Embraer, que la base range chez les constructeurs "
@@ -5218,15 +5381,10 @@ def render_carbone() -> None:
     )
 
     presentes = [c for c in CATEGORIES_CARBONE if c in set(indice["aircraft_category"])]
-    categorie = (
-        st.segmented_control(
-            "Catégorie d'avion",
-            options=presentes,
-            format_func=CATEGORIES_CARBONE.get,
-            default=presentes[0],
-            key="categorie_carbone",
-        )
-        or presentes[0]
+    categorie = choix_obligatoire(
+        "Catégorie d'avion",
+        {c: CATEGORIES_CARBONE[c] for c in presentes},
+        key="categorie_carbone",
     )
     ici = indice[indice["aircraft_category"] == categorie].sort_values("indice_efficacite")
 
@@ -5248,6 +5406,9 @@ def render_carbone() -> None:
     # Du meilleur (en haut) au moins bon : Plotly dessine la premiere barre en bas.
     montrees = montrees.iloc[::-1]
     selection = active_filters().get("airline_name")
+    # Une selection absente du classement (un constructeur) n'estompe rien.
+    if not any(recherche.correspond(n, selection) for n in montrees["airline_name"]):
+        selection = None
     barres = go.Figure(
         go.Bar(
             x=montrees["indice_efficacite"] - 100,
@@ -5260,7 +5421,7 @@ def render_carbone() -> None:
                     for v in montrees["indice_efficacite"]
                 ],
                 "opacity": [
-                    1.0 if (selection is None or n == selection) else 0.35
+                    1.0 if selection is None or recherche.correspond(n, selection) else 0.35
                     for n in montrees["airline_name"]
                 ],
             },
@@ -5430,7 +5591,8 @@ def render() -> None:
         st.session_state["version_affichee"] = None
         # Colonne absente malgré la vérification : le schéma a bougé entre les
         # deux. On le dit, on ne montre pas la trace.
-        st.warning(f"Schéma inattendu dans l'entrepôt : {exc}")
+        logger.warning("Schéma inattendu dans l'entrepôt : %s", exc)
+        st.warning("Les données sont en cours de mise à niveau, affichage dans quelques minutes.")
 
 
 def _ciel_etat(cle: str):

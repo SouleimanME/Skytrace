@@ -92,10 +92,10 @@ class CreditLedger:
         spent = self.spent_today()
         if spent + cost > self._daily_budget:
             raise CreditBudgetExceededError(
-                f"Budget OpenSky epuise : {spent}/{self._daily_budget} credits "
-                f"consommes aujourd'hui, cet appel en coute {cost}. "
-                "Reduire la frequence, restreindre la zone (SKYTRACE_REGION) "
-                "ou fournir des identifiants OAuth2 pour un quota superieur."
+                f"Budget OpenSky épuisé : {spent}/{self._daily_budget} crédits "
+                f"consommés aujourd'hui, cet appel en coûte {cost}. "
+                "Réduire la fréquence, restreindre la zone (SKYTRACE_REGION) "
+                "ou fournir des identifiants OAuth2 pour un quota supérieur."
             )
 
     def record(self, cost: int) -> int:

@@ -182,7 +182,7 @@ def write_briefing(
         fallbacks="default",
     )
     if response.stop_reason == "refusal":
-        raise RuntimeError("Redaction du briefing declinee par le modele.")
+        raise RuntimeError("Rédaction du briefing déclinée par le modèle.")
 
     texte = next(b.text for b in response.content if b.type == "text")
     contenu = json.loads(texte)

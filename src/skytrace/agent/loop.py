@@ -210,11 +210,11 @@ class CopilotAgent:
                             yield ThinkingDelta(event.thinking)
                     response = stream.get_final_message()
             except anthropic.AuthenticationError:
-                yield Failed("Cle API refusee par Anthropic.", "authentification", usage)
+                yield Failed("Clé API refusée par Anthropic.", "authentification", usage)
                 return
             except anthropic.RateLimitError:
                 yield Failed(
-                    "Limite de debit de l'API atteinte, reessayer dans une minute.",
+                    "Limite de débit de l'API atteinte, réessayer dans une minute.",
                     "debit",
                     usage,
                 )
@@ -223,14 +223,14 @@ class CopilotAgent:
                 yield Failed(f"Erreur de l'API ({exc.status_code}).", "api", usage)
                 return
             except anthropic.APIConnectionError:
-                yield Failed("Connexion a l'API impossible.", "reseau", usage)
+                yield Failed("Connexion à l'API impossible.", "reseau", usage)
                 return
 
             usage.add(response.usage)
             messages.append({"role": "assistant", "content": response.content})
 
             if response.stop_reason == "refusal":
-                yield Failed("Le modele a decline cette demande.", "refus", usage)
+                yield Failed("Le modèle a décliné cette demande.", "refus", usage)
                 return
 
             appels_du_tour = [b for b in response.content if b.type == "tool_use"]
@@ -249,7 +249,7 @@ class CopilotAgent:
             if response.stop_reason == "max_tokens":
                 # Une entree d'outil coupee se lit comme un objet valide mais
                 # incomplet : l'executer serait executer autre chose.
-                yield Failed("Reponse tronquee au plafond de jetons.", "tronque", usage)
+                yield Failed("Réponse tronquée au plafond de jetons.", "tronque", usage)
                 return
 
             resultats = []
@@ -272,7 +272,7 @@ class CopilotAgent:
             messages.append({"role": "user", "content": resultats})
 
         yield Failed(
-            f"Pas de reponse apres {self.max_turns} etapes : question a reformuler ou a decouper.",
+            f"Pas de réponse après {self.max_turns} étapes : question à reformuler ou à découper.",
             "etapes",
             usage,
         )

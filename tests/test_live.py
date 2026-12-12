@@ -51,7 +51,7 @@ def test_une_panne_rend_un_repli_et_ne_leve_pas(settings, monkeypatch):
     monkeypatch.setattr("skytrace.opensky.client.OpenSkyClient", Panne)
     direct = live.lire(settings)
     assert direct.positions is None
-    assert direct.erreur == "OpenSky ne repond pas"
+    assert direct.erreur == "OpenSky ne répond pas"
 
 
 def test_le_direct_ne_prend_que_la_moitie_du_quota(settings, monkeypatch):

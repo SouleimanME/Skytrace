@@ -72,7 +72,7 @@ class TestCreditLedger:
         ledger = CreditLedger(tmp_path / "ledger.json", daily_budget=10)
         ledger.record(8)
         ledger.check_affordable(2)  # 8 + 2 = 10, exactement le budget : accepte
-        with pytest.raises(CreditBudgetExceededError, match="Budget OpenSky epuise"):
+        with pytest.raises(CreditBudgetExceededError, match="Budget OpenSky épuisé"):
             ledger.check_affordable(3)
 
     def test_a_corrupted_file_does_not_crash_the_pipeline(self, tmp_path):

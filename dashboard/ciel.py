@@ -42,6 +42,8 @@ import re
 import numpy as np
 import pandas as pd
 from gabarits import gabarit
+from pays import en_francais
+from recherche import index_des_noms
 
 #: Une seconde a l'ecran vaut ACCELERATION secondes de vol.
 ACCELERATION = 600
@@ -50,9 +52,13 @@ ACCELERATION = 600
 #: (en l'air, position fraiche, au dernier releve).
 REQUETE = """
 select p.aircraft_icao24, p.longitude, p.latitude, p.heading_deg, p.ground_speed_kt,
-       p.barometric_altitude_ft, p.callsign, a.aircraft_type, a.airline_icao
+       p.barometric_altitude_ft, p.callsign, a.aircraft_type, a.airline_icao,
+       a.airline_name, a.operator, a.manufacturer, vol.airline_name as compagnie_du_vol
 from marts.fct_aircraft_positions p
 left join marts.dim_aircraft a on a.aircraft_icao24 = p.aircraft_icao24
+left join marts.dim_airline vol
+    on regexp_matches(trim(p.callsign), '^[A-Z][A-Z][A-Z][0-9]')
+   and vol.airline_icao = left(trim(p.callsign), 3)
 where p.snapshot_at = (select max(snapshot_at) from marts.fct_aircraft_positions)
   and not p.is_on_ground
   and not p.is_position_stale
@@ -224,6 +230,8 @@ def charge_utile(
         "aeroports": aeroports,
         "routes": routes,
         "surligne": surligne,
+        # Les noms de chaque avion : le globe cherche sans le serveur.
+        "societes": index_des_noms(positions),
     }
 
 
@@ -313,7 +321,7 @@ def fiche(icao: str, details: pd.DataFrame, piste: pd.DataFrame) -> dict:
         "modele": appareil,
         "immat": champ("registration"),
         "annee": annee if 1900 < annee < 2100 else None,
-        "pays": champ("origin_country"),
+        "pays": en_francais(champ("origin_country")),
         "piste": {
             "t": [_instant(pd.Timestamp(t).timestamp()) for t in vol.get("snapshot_at", [])],
             "lon": [round(float(v), 3) for v in vol.get("longitude", [])],
@@ -373,6 +381,17 @@ HTML = """
     </div>
   </aside>
   <div class="coin">
+  <div class="chercher" hidden>
+    <input class="ch-champ" type="search" maxlength="60" autocomplete="off" spellcheck="false"
+      enterkeyhint="search" placeholder="Chercher une compagnie" role="combobox"
+      aria-expanded="false" aria-controls="ch-liste" aria-autocomplete="list"
+      aria-label="Chercher une compagnie, un constructeur ou un vol">
+    <ul class="ch-liste" id="ch-liste" role="listbox" aria-label="Noms trouvés" hidden></ul>
+  </div>
+  <div class="trouve" role="status" hidden>
+    <p><b class="t-titre"></b><span class="t-detail"></span></p>
+    <button class="t-effacer" type="button">Effacer</button>
+  </div>
   <div class="couches" role="group" aria-label="Ce que montre le globe">
     <button class="b-carbone" type="button" aria-pressed="false" hidden>Indice carbone</button>
     <button class="b-routes" type="button" aria-pressed="false" hidden>Routes fréquentées</button>
@@ -517,6 +536,7 @@ button:focus-visible, input:focus-visible{ outline:2px solid #F08DBB; outline-of
 .fiche dd{ margin:0; font-variant-numeric:tabular-nums; }
 .f-note{ margin:10px 0 0; color:var(--pale); font-size:.75rem; line-height:1.45; }
 .f-boutons{ display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.f-boutons button{ font-size:.875rem; }
 .f-cockpit[aria-pressed="true"]{ border-color:#F08DBB; }
 /* Les couches : des interrupteurs, en haut a droite, a gauche du zoom. */
 /* Le coin en haut a droite, a gauche du zoom : les couches, puis la reponse
@@ -533,21 +553,41 @@ button:focus-visible, input:focus-visible{ outline:2px solid #F08DBB; outline-of
 @media (hover:hover){
   .couches button[aria-pressed="true"]:hover{ background:#F6AECF; }
 }
-/* En suivant un avion, les couches restent la, et la fiche passe dessous. */
+/* En suivant un avion, les couches restent la, et la fiche passe dessous ;
+   la recherche s'efface : la fiche a besoin de sa hauteur. */
+.ciel.suit .chercher, .ciel.suit .trouve{ display:none; }
 .ciel.suit .fiche{ top:calc(24px + var(--coin, 0px)); }
 .ciel.cockpit .coin, .ciel.cockpit .zoom, .ciel.cockpit .f-complete{ display:none; }
 .ciel.cockpit .voile{ opacity:0; }
 /* Dans le cockpit, la fiche se reduit a l'avion et a ses deux boutons. */
 .ciel.cockpit .fiche dl, .ciel.cockpit .f-note, .ciel.cockpit .temps-bouton,
 .ciel.cockpit .recentrer{ display:none; }
-.copilote{ width:min(340px, 100%); box-sizing:border-box;
+/* La recherche par nom : un champ, ses propositions, et ce qu'elle a trouve. */
+.chercher{ position:relative; width:min(340px, 100%); }
+.chercher[hidden]{ display:none; }
+.ch-champ{ width:100%; box-sizing:border-box; font:inherit; font-size:.875rem; color:var(--encre);
+  background:rgba(8,14,20,.82); border:1px solid rgba(242,244,241,.28); border-radius:5px;
+  padding:9px 12px; -webkit-appearance:none; appearance:none; }
+.ch-champ::placeholder{ color:var(--pale); opacity:1; }
+.ch-champ::-webkit-search-cancel-button{ -webkit-appearance:none; appearance:none; display:none; }
+.ch-liste{ position:absolute; z-index:3; left:0; right:0; top:calc(100% + 4px); margin:0;
+  padding:4px; list-style:none; background:#0B1218; border:1px solid #2E3D49; border-radius:6px;
+  max-height:min(300px, 42vh); overflow:auto; font-size:.8125rem; }
+.ch-liste[hidden]{ display:none; }
+.ch-liste li{ display:flex; align-items:baseline; gap:10px; padding:8px; border-radius:4px;
+  cursor:pointer; }
+.ch-liste li[aria-selected="true"]{ background:rgba(240,141,187,.18); }
+.ch-liste .ch-nom{ flex:1; min-width:0; overflow-wrap:anywhere; color:var(--encre); font-weight:600; }
+.ch-liste .ch-info{ color:var(--pale); white-space:nowrap; font-variant-numeric:tabular-nums; }
+.ch-liste li.ch-vide{ color:var(--pale); cursor:default; }
+.trouve, .copilote{ width:min(340px, 100%); box-sizing:border-box;
   display:flex; align-items:flex-start; gap:12px; padding:10px 12px;
   background:rgba(8,14,20,.86); border:1px solid #2E3D49; border-left:3px solid #F08DBB;
   border-radius:6px; font-size:.8125rem; line-height:1.45; color:var(--pale); }
-.copilote[hidden]{ display:none; }
-.copilote p{ margin:0; flex:1; }
-.copilote b{ display:block; color:var(--encre); font-weight:650; }
-.copilote button{ padding:4px 10px; font-size:.75rem; }
+.trouve[hidden], .copilote[hidden]{ display:none; }
+.trouve p, .copilote p{ margin:0; flex:1; min-width:0; overflow-wrap:anywhere; }
+.trouve b, .copilote b{ display:block; color:var(--encre); font-weight:650; }
+.trouve button, .copilote button{ padding:4px 10px; font-size:.75rem; }
 /* Les prochains passages : un petit tableau des departs, en volets. */
 .passages{ margin:.9em 0 0; font-size:.8125rem; font-variant-numeric:tabular-nums; }
 .passages[hidden]{ display:none; }
@@ -593,10 +633,12 @@ button:focus-visible, input:focus-visible{ outline:2px solid #F08DBB; outline-of
   .ciel.suit .horloge, .ciel.suit .temps-bouton{ display:none; }
   .zoom{ top:16px; right:16px; }
   .ciel.suit .fiche{ right:12px; top:auto; }
-  .coin{ top:52px; left:18px; right:64px; max-width:none; align-items:stretch; gap:8px; }
+  .coin{ top:58px; left:18px; right:64px; max-width:none; align-items:stretch; gap:8px; }
   .couches{ justify-content:flex-start; }
   .couches button{ font-size:.75rem; padding:5px 9px; }
-  .copilote{ width:auto; }
+  .chercher, .trouve, .copilote{ width:auto; }
+  /* Sous 16 px, un telephone agrandit la page quand on touche le champ. */
+  .ch-champ{ font-size:1rem; padding:7px 10px; }
   /* Le titre doit rester sous le globe : le tableau des passages, comme
      la legende, ne tient que sur un grand ecran. */
   .passages{ display:none; }
@@ -760,6 +802,7 @@ const memoire = {
   intro: false, vue: null, t: 0, enPause: null, zoom: 1, zoomVoulu: 1,
   suivi: null, camera: false, mode: 'releve', pos: 0, lecture: true,
   carbone: false, routes: false, loupe: false, cockpit: false, regard: 0, surligne: null,
+  recherche: null, demande: null,
 };
 let terres = null, terresPretes = null;
 
@@ -886,6 +929,17 @@ function base(lon, lat) {
   return [-sl, cl, 0, -sp * cl, -sp * sl, cp, cp * cl, cp * sl, sp];
 }
 
+
+// La meme regle que recherche.py : sans accents, majuscules, espaces ni
+// ponctuation, au debut d'un mot. « AirFrance » trouve « Air France ».
+function motsDe(texte) {
+  return String(texte || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean);
+}
+function nomCorrespond(mots, cle) {
+  for (let i = 0; i < mots.length; i++) if (mots.slice(i).join('').startsWith(cle)) return true;
+  return false;
+}
 
 function heure(t) {
   const d = new Date(t * 1000);
@@ -1092,8 +1146,41 @@ export default function (component) {
       .map(([la, lo]) => vecteur(la, lo));
   }
   let surligneVu = !!surligne;
+  const marquesCopilote = marques;
   const estMarque = new Uint8Array(N);
-  for (const i of marques) estMarque[i] = 1;
+
+  // -- La recherche par nom : compagnie, exploitant, constructeur, vol -------
+  const societes = data.societes && Array.isArray(data.societes.noms) &&
+    data.societes.qui && data.societes.qui.length === N ? data.societes : null;
+  const motsNoms = societes ? societes.noms.map(([nom]) => motsDe(nom)) : [];
+  // Combien d'avions portent chaque nom.
+  const parNom = new Uint32Array(motsNoms.length);
+  if (societes) for (const q of societes.qui) for (const k of societes.lots[q]) parNom[k] += 1;
+  const cleDe = (texte) => {
+    const cle = motsDe(String(texte).slice(0, 60)).join('');
+    return cle.length >= 2 ? cle : '';
+  };
+  const trouver = (texte) => {
+    const cle = cleDe(texte);
+    if (!cle || !societes) return [];
+    const bons = motsNoms.map((mots) => nomCorrespond(mots, cle));
+    const lots = societes.lots.map((lot) => lot.some((k) => bons[k]));
+    const unVol = /^[a-z]{3}$/.test(cle) || (cle.length >= 3 && /[0-9]/.test(cle));
+    const trouves = [];
+    for (let i = 0; i < N; i++) {
+      if (lots[societes.qui[i]] || (unVol && data.ind[i].toLowerCase().startsWith(cle))) trouves.push(i);
+    }
+    return trouves;
+  };
+  // Les avions en avant : ceux de la recherche, sinon ceux du copilote.
+  let enAvant = false;
+  const majMarques = () => {
+    marques = memoire.recherche ? trouver(memoire.recherche) : surligneVu ? marquesCopilote : [];
+    enAvant = marques.length > 0;
+    estMarque.fill(0);
+    for (const i of marques) estMarque[i] = 1;
+    sale = true;
+  };
 
   // -- La ville repere : son cercle de 500 km et les avions dedans ---------
   let anneau = null, centre = null, proches = 0;
@@ -1231,6 +1318,17 @@ export default function (component) {
     }
   }
 
+  // -- L'avion dont Python cherche la fiche ----------------------------------
+  // Une demande ne part que si elle change quelque chose : `memoire.demande`
+  // garde la derniere. Sans elle, choisir A, puis B, puis A de nouveau avant
+  // la reponse laissait Python sur B, et la fiche de A vide pour de bon.
+  const ficheDe = (i) => (i >= 0 && data.fiche && data.fiche.icao === ids[i] ? data.fiche : null);
+  const demander = (icao) => {
+    if (!setStateValue || memoire.demande === icao) return;
+    memoire.demande = icao;
+    setStateValue('suivi', icao);
+  };
+
   // -- Etat restaure --------------------------------------------------------
   let mode = memoire.mode;
   if (mode === 'attente' && temps) { mode = 'temps'; memoire.pos = 0; memoire.lecture = !calme; }
@@ -1241,7 +1339,20 @@ export default function (component) {
   let lecture = memoire.lecture && !calme;
   let enPause = memoire.enPause === null ? calme : memoire.enPause;
   let choisi = memoire.suivi ? ids.indexOf(memoire.suivi) : -1;
-  if (choisi < 0) { memoire.suivi = null; memoire.camera = false; }
+  if (choisi < 0) {
+    memoire.suivi = null;
+    memoire.camera = false;
+    // L'avion suivi a quitte le ciel (nouveau releve) : sa fiche complete
+    // resterait sous le globe si Python ne l'apprenait pas.
+    if (data.fiche) demander('');
+  } else if (!ficheDe(choisi)) {
+    // Fiche absente : soit elle arrive, soit la session du serveur a ete
+    // renouvelee et a tout oublie. Passe ce delai, on redemande.
+    minuteurs.push(setTimeout(() => { memoire.demande = null; demander(ids[choisi]); }, 4000));
+  }
+  if (mode === 'attente' && !data.temps && setStateValue) {
+    minuteurs.push(setTimeout(() => setStateValue('temps', true), 6000));
+  }
 
   // -- Cadrage --------------------------------------------------------------
   const vise = { lon: ici.lon, lat: borner(Math.max(-35, Math.min(42, ici.lat - 8))) };
@@ -1250,16 +1361,25 @@ export default function (component) {
   let W = 0, H = 0, dpr = 1, cx = 0, cy = 0, R = 1, zoom = memoire.zoom || 1;
   // En suivant un avion, le globe glisse a gauche pour laisser la fiche a
   // droite : `glissement` va de 0 (repos) a 1 (suivi).
-  let cxRepos = 0, cxSuivi = 0, glissement = memoire.glissement || 0;
+  let cxRepos = 0, cxSuivi = 0, cyRepos = 0, cySuivi = 0, glissement = memoire.glissement || 0;
+  const placer = () => {
+    cx = cxRepos + (cxSuivi - cxRepos) * glissement;
+    cy = cyRepos + (cySuivi - cyRepos) * glissement;
+  };
   const cadrer = () => {
     const r = racine.getBoundingClientRect();
     W = r.width; H = r.height;
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     toile.width = Math.round(W * dpr); toile.height = Math.round(H * dpr);
     if (W >= 760) {
-      cxRepos = W * 0.66; cxSuivi = W * 0.36; cy = H * 0.5; R = Math.min(H * 0.43, W * 0.3);
-    } else { cxRepos = cxSuivi = W / 2; cy = H * 0.31; R = Math.min(W * 0.44, H * 0.26); }
-    cx = cxRepos + (cxSuivi - cxRepos) * glissement;
+      cxRepos = W * 0.66; cxSuivi = W * 0.36; cyRepos = cySuivi = H * 0.5; R = Math.min(H * 0.43, W * 0.3);
+    } else {
+      // Sous la recherche et les couches ; plus haut quand la fiche, en bas,
+      // prend la place du titre.
+      cxRepos = cxSuivi = W / 2; R = Math.min(W * 0.44, H * 0.235);
+      cyRepos = H * 0.4; cySuivi = H * 0.33;
+    }
+    placer();
     sale = true;
   };
 
@@ -1280,32 +1400,41 @@ export default function (component) {
   // Une nouvelle reponse du copilote : le globe tourne vers elle, et
   // s'approche d'autant plus qu'elle est ramassee (le centre de ses avions
   // et de ses lieux, l'ecart le plus grand a ce centre).
-  const bandeau = $('.copilote');
-  if (surligne) {
-    const reperes = [...marques.map((i) => vecteur(lat0[i], lon0[i])), ...lieux];
-    const cle = String(surligne.titre) + '|' + surligne.avions.length + '|' + lieux.length;
-    if (reperes.length && memoire.surligne !== cle) {
-      const m = [0, 0, 0];
-      for (const v of reperes) { m[0] += v[0]; m[1] += v[1]; m[2] += v[2]; }
-      const nm = Math.hypot(m[0], m[1], m[2]);
-      if (nm > 1e-6) {
-        const c = [m[0] / nm, m[1] / nm, m[2] / nm];
-        let ouvert = 0;
-        for (const v of reperes) ouvert = Math.max(ouvert, Math.acos(Math.min(1, v[0] * c[0] + v[1] * c[1] + v[2] * c[2])));
-        const z = ouvert > 1.1 ? 1 : Math.max(1, Math.min(5, 0.75 / Math.sin(Math.max(ouvert, 0.03))));
-        const versLat = Math.asin(c[2]) / RAD, versLon = Math.atan2(c[1], c[0]) / RAD;
-        if (trajet && trajet.entree) majProche(proches);
-        trajet = { de: { lon: vue.lon, lat: vue.lat, zoom }, vers: { lon: versLon, lat: borner(versLat), zoom: z },
-          debut: null, duree: calme ? 1 : 2200, entree: false };
-        memoire.zoomVoulu = z;
-        memoire.camera = false;
-        choisi = -1;
-        memoire.suivi = null;
-        deplace();
-      }
+  const cadrerSur = (reperes) => {
+    if (!reperes.length) return;
+    const m = [0, 0, 0];
+    for (const v of reperes) { m[0] += v[0]; m[1] += v[1]; m[2] += v[2]; }
+    const nm = Math.hypot(m[0], m[1], m[2]);
+    if (nm <= 1e-6) return;
+    const c = [m[0] / nm, m[1] / nm, m[2] / nm];
+    let ouvert = 0;
+    for (const v of reperes) {
+      const cos = v[0] * c[0] + v[1] * c[1] + v[2] * c[2];
+      ouvert = Math.max(ouvert, Math.acos(Math.max(-1, Math.min(1, cos))));
     }
-    memoire.surligne = cle;
-    const n = marques.length;
+    const z = ouvert > 1.1 ? 1 : Math.max(1, Math.min(5, 0.75 / Math.sin(Math.max(ouvert, 0.03))));
+    const versLat = Math.asin(Math.max(-1, Math.min(1, c[2]))) / RAD, versLon = Math.atan2(c[1], c[0]) / RAD;
+    if (trajet && trajet.entree) majProche(proches);
+    trajet = { de: { lon: vue.lon, lat: vue.lat, zoom }, vers: { lon: versLon, lat: borner(versLat), zoom: z },
+      debut: null, duree: calme ? 1 : 2200, entree: false };
+    memoire.zoomVoulu = z;
+    memoire.camera = false;
+    deplace();
+  };
+  const bandeau = $('.copilote');
+  if (!surligne) memoire.surligne = null;
+  else {
+    const cle = String(surligne.titre) + '|' + surligne.avions.length + '|' + lieux.length;
+    if (memoire.surligne !== cle) {
+      memoire.surligne = cle;
+      // Elle remplace la recherche, le suivi et le timelapse en cours : le
+      // bandeau parlerait sinon d'avions qu'on ne voit pas.
+      memoire.recherche = null;
+      if (mode === 'temps') mode = 'releve';
+      if (choisi >= 0) { choisi = -1; memoire.suivi = null; demander(''); }
+      cadrerSur([...marquesCopilote.map((i) => vecteur(lat0[i], lon0[i])), ...lieux]);
+    }
+    const n = marquesCopilote.length;
     bandeau.querySelector('.c-titre').textContent = 'Copilote : « ' + surligne.titre + ' »';
     const parties = [];
     if (surligne.avions.length) {
@@ -1315,6 +1444,8 @@ export default function (component) {
     if (lieux.length) parties.push(formater(lieux.length) + (lieux.length > 1 ? ' lieux marqués' : ' lieu marqué'));
     bandeau.querySelector('.c-detail').textContent = parties.join(', ') + '.';
   }
+
+  majMarques();
 
   let points = terresPretes ? terresPretes.points : null;
   let cotes = terresPretes ? terresPretes.cotes : null;
@@ -1492,14 +1623,23 @@ export default function (component) {
     }
     ctx.lineCap = 'round';
     ctx.lineWidth = 1;
-    // Une reponse du copilote a l'ecran : les autres avions s'effacent.
-    const attenue = surligneVu && marques.length ? 0.3 : 1;
+    // Une recherche ou une reponse du copilote a l'ecran : les autres avions
+    // s'effacent, les siens passent par-dessus, a pleine teinte.
+    if (enAvant) {
+      dessinerAvions(b, r, 0, memoire.recherche ? 0.16 : 0.3);
+      dessinerAvions(b, r, 1, 1);
+      // Au-dela, les anneaux se chevauchent et cachent les avions.
+      if (marques.length <= (memoire.recherche ? 80 : 300)) rendreMarques();
+    } else dessinerAvions(b, r, -1, 1);
+  };
+  // `groupe` : 1 les avions en avant, 0 les autres, -1 tous.
+  const dessinerAvions = (b, r, groupe, attenue) => {
     ctx.globalAlpha = 0.45 * attenue;
     for (const g of ordre) {
       ctx.strokeStyle = TEINTES[g];
       ctx.beginPath();
       for (const i of groupes[g]) {
-        if (vu[i]) { ctx.moveTo(tx[i], ty[i]); ctx.lineTo(sx[i], sy[i]); }
+        if (vu[i] && (groupe < 0 || estMarque[i] === groupe)) { ctx.moveTo(tx[i], ty[i]); ctx.lineTo(sx[i], sy[i]); }
       }
       ctx.stroke();
     }
@@ -1511,7 +1651,7 @@ export default function (component) {
     // recopiees tournees : remplir des milliers de petits polygones lisses
     // coutait 100 ms par image au navigateur, recopier une image presque rien.
     ctx.globalAlpha = 0.95 * attenue;
-    const tete = Math.max(1.4, r / 260);
+    const tete = Math.max(groupe === 1 ? 3 : 1.4, r / 260);
     const parDm = r / ECHELLE / 10;
     const M = 40;
     // Premier passage : qui merite une silhouette ? Au-dela d'un budget, ce
@@ -1519,7 +1659,7 @@ export default function (component) {
     const candidats = [], petits = [];
     histogramme.fill(0);
     for (let i = 0; i < N; i++) {
-      if (!vu[i]) continue;
+      if (!vu[i] || (groupe >= 0 && estMarque[i] !== groupe)) continue;
       const x = sx[i], y = sy[i];
       if (x < -M || x > W + M || y < -M || y > H + M) continue;
       const e = env[i];
@@ -1550,7 +1690,7 @@ export default function (component) {
       for (const i of petits) {
         if (teinte[i] !== g) continue;
         const e = env[i];
-        const c = e === 0 ? tete : Math.max(1.4, Math.abs(e) * parDm * 0.6), m = c / 2;
+        const c = e === 0 ? tete : Math.max(groupe === 1 ? 3 : 1.4, Math.abs(e) * parDm * 0.6), m = c / 2;
         ctx.rect(sx[i] - m, sy[i] - m, c, c);
       }
       ctx.fill();
@@ -1586,7 +1726,6 @@ export default function (component) {
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;
-    if (surligneVu && marques.length) rendreMarques();
   };
 
   // -- Les avions et les lieux d'une reponse du copilote ---------------------
@@ -1606,7 +1745,7 @@ export default function (component) {
     ctx.restore();
   };
   const rendreLieux = (b, r) => {
-    if (!surligneVu || !lieux.length) return;
+    if (!surligneVu || memoire.recherche || !lieux.length) return;
     ctx.save();
     for (const [X, Y, Z] of lieux) {
       if (X * b[6] + Y * b[7] + Z * b[8] <= 0) continue;
@@ -1980,7 +2119,6 @@ export default function (component) {
   };
 
   // -- L'avion suivi : son fil d'altitude, son vol, un anneau ---------------
-  const ficheDe = (i) => (i >= 0 && data.fiche && data.fiche.icao === ids[i] ? data.fiche : null);
   const rendreSuivi = (b, r) => {
     const i = choisi;
     const infos = ficheDe(i);
@@ -2232,9 +2370,8 @@ export default function (component) {
     remplirFiche();
     // Python cherche la fiche et le vol : un rejeu de la page, ou le
     // composant revient avec les memes avions et cet etat restaure.
-    if (i >= 0 && !ficheDe(i) && setStateValue) setStateValue('suivi', ids[i]);
-    // Python oublie l'avion : la fiche complete sous le globe disparait.
-    if (i < 0 && data.fiche && setStateValue) setStateValue('suivi', '');
+    // Sans avion, il l'oublie : la fiche complete sous le globe disparait.
+    demander(i >= 0 ? ids[i] : '');
     if (i >= 0) deplace();
     sale = true;
   };
@@ -2255,13 +2392,166 @@ export default function (component) {
     boutonRoutes.setAttribute('aria-pressed', String(routesVues));
     boutonLoupe.hidden = !finePointe || mode === 'temps';
     boutonLoupe.setAttribute('aria-pressed', String(loupe));
-    bandeau.hidden = !surligneVu;
+    bandeau.hidden = !surligneVu || !!memoire.recherche;
+    majRecherche();
     $('.legende').textContent = mode === 'temps' ? LEGENDE_TEMPS : LEGENDE_RELEVE();
     memoire.carbone = carbone;
     memoire.routes = routesVues;
     memoire.loupe = loupe;
     sale = true;
   };
+  // -- Le champ de recherche --------------------------------------------------
+  const blocChercher = $('.chercher'), champ = $('.ch-champ'), propositions = $('.ch-liste');
+  const blocTrouve = $('.trouve');
+  let choixListe = -1, proposes = [];
+  const avions = (n) => formater(n) + (n > 1 ? ' avions' : ' avion');
+  function majRecherche() {
+    const possible = !!societes && mode !== 'temps';
+    blocChercher.hidden = !possible;
+    const active = possible && !!memoire.recherche;
+    blocTrouve.hidden = !active;
+    if (!active) return;
+    const n = marques.length;
+    blocTrouve.querySelector('.t-titre').textContent = memoire.recherche;
+    blocTrouve.querySelector('.t-detail').textContent = n
+      ? avions(n) + ' en vol au dernier relevé.'
+      : 'Aucun avion en vol au dernier relevé ne porte ce nom.';
+  }
+  const fermerListe = () => {
+    propositions.hidden = true;
+    champ.setAttribute('aria-expanded', 'false');
+    champ.removeAttribute('aria-activedescendant');
+    choixListe = -1;
+  };
+  const marquerChoix = () => {
+    [...propositions.children].forEach((li, k) => {
+      if (li.getAttribute('role') !== 'option') return;
+      li.setAttribute('aria-selected', String(k === choixListe));
+      if (k === choixListe) {
+        champ.setAttribute('aria-activedescendant', li.id);
+        li.scrollIntoView({ block: 'nearest' });
+      }
+    });
+  };
+  // Les six noms les plus portes pour cette recherche. Un nom, deux ecritures
+  // (« AIR FRANCE », « Air France ») : une seule ligne.
+  const nomsDe = (cle) => {
+    const vus = new Map();
+    motsNoms.forEach((mots, k) => {
+      if (!nomCorrespond(mots, cle)) return;
+      const plat = mots.join('');
+      if (!vus.has(plat) || parNom[k] > parNom[vus.get(plat)]) vus.set(plat, k);
+    });
+    return [...vus.values()].sort((a, b2) => parNom[b2] - parNom[a]).slice(0, 6);
+  };
+  const proposer = () => {
+    const texte = champ.value.trim(), cle = cleDe(texte);
+    proposes = [];
+    choixListe = -1;
+    champ.removeAttribute('aria-activedescendant');
+    if (!cle) { fermerListe(); return; }
+    proposes = nomsDe(cle).map((k) => [societes.noms[k][0], societes.noms[k][1], trouver(societes.noms[k][0]).length])
+      .sort((a, b2) => b2[2] - a[2]);
+    const total = trouver(texte).length;
+    if (total && !proposes.some(([, , n]) => n === total)) proposes.unshift([texte, 'tous les noms', total]);
+    propositions.replaceChildren(...proposes.map(([nom, genre, n], k) => {
+      const li = document.createElement('li');
+      li.id = 'ch-' + k;
+      li.setAttribute('role', 'option');
+      li.setAttribute('aria-selected', 'false');
+      const a = document.createElement('span');
+      a.className = 'ch-nom';
+      a.textContent = nom;
+      const b2 = document.createElement('span');
+      b2.className = 'ch-info';
+      b2.textContent = genre + ', ' + avions(n);
+      li.append(a, b2);
+      return li;
+    }));
+    if (!proposes.length) {
+      const li = document.createElement('li');
+      li.className = 'ch-vide';
+      li.textContent = 'Aucun avion en vol ne porte ce nom.';
+      propositions.append(li);
+    }
+    propositions.hidden = false;
+    champ.setAttribute('aria-expanded', 'true');
+  };
+  const rechercher = (texte) => {
+    let propre = String(texte || '').trim().slice(0, 60);
+    // Un nom couvre a lui seul ce qui est cherche : on l'ecrit comme il se
+    // doit, « Air France » et non « airfrance ».
+    const cle = cleDe(propre);
+    if (cle) {
+      const total = trouver(propre).length;
+      const k = nomsDe(cle).find((j) => trouver(societes.noms[j][0]).length === total);
+      if (k !== undefined) propre = societes.noms[k][0];
+    }
+    memoire.recherche = cleDe(propre) ? propre : null;
+    champ.value = memoire.recherche || '';
+    fermerListe();
+    majMarques();
+    majCouches();
+    if (!enAvant || !memoire.recherche) return;
+    // Un seul avion : autant ouvrir sa fiche.
+    if (marques.length === 1) { interrompre(); choisir(marques[0]); toile.focus({ preventScroll: true }); return; }
+    if (choisi >= 0) choisir(-1);
+    cadrerSur(marques.map((i) => vecteur(lat0[i], lon0[i])));
+  };
+  const toucheRecherche = (e) => {
+    // Le champ vit dans un Shadow DOM : la page croit la frappe adressee au
+    // composant, et les raccourcis d'une lettre de Streamlit partiraient.
+    if (!(e.ctrlKey || e.metaKey)) e.stopPropagation();
+    if (e.isComposing) return;
+    const n = proposes.length;
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) {
+      e.preventDefault();
+      if (propositions.hidden) proposer();
+      choixListe = e.key === 'ArrowDown' ? (choixListe + 1) % n : (choixListe <= 0 ? n : choixListe) - 1;
+      marquerChoix();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      rechercher(choixListe >= 0 && proposes[choixListe] ? proposes[choixListe][0] : champ.value);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      if (!propositions.hidden) fermerListe(); else rechercher('');
+    }
+  };
+  // L'appui est neutralise (plus bas) : le champ garderait sinon le focus,
+  // et sa perte fermerait la liste avant le clic.
+  const toucheListe = (e) => {
+    const li = e.target.closest('li[role="option"]');
+    e.preventDefault();
+    const choix = li && proposes[[...propositions.children].indexOf(li)];
+    if (choix) rechercher(choix[0]);
+  };
+  const effacerRecherche = () => { rechercher(''); champ.focus({ preventScroll: true }); };
+  // La page s'est rejouee pendant la frappe : le texte reste, et la liste
+  // affichee par l'instance precedente est refaite par celle-ci.
+  if (champ.getRootNode().activeElement === champ) {
+    if (!propositions.hidden) proposer();
+  } else {
+    champ.value = memoire.recherche || '';
+    fermerListe();
+  }
+  const ecouteursRecherche = [
+    [champ, 'input', proposer], [champ, 'focus', proposer], [champ, 'blur', fermerListe],
+    [champ, 'keydown', toucheRecherche], [propositions, 'click', toucheListe],
+    [propositions, 'pointerdown', (e) => e.preventDefault()],
+    [blocTrouve.querySelector('.t-effacer'), 'click', effacerRecherche],
+  ];
+  ecouteursRecherche.forEach(([el, type, f]) => el.addEventListener(type, f));
+  // Une recherche lancee depuis la palette (Ctrl K) : voir hall.py.
+  const rechercheDemandee = () => {
+    const texte = window.skytraceRecherche;
+    if (typeof texte !== 'string') return;
+    window.skytraceRecherche = null;
+    if (mode === 'temps') basculerTemps();
+    interrompre();
+    rechercher(texte);
+  };
+  document.addEventListener('skytrace:recherche', rechercheDemandee);
+
   const majCockpit = () => {
     const possible = choisi >= 0 && mode !== 'temps' && data.alt[choisi] >= 0;
     if (!possible) cockpit = false;
@@ -2284,6 +2574,8 @@ export default function (component) {
   const basculerLoupe = () => { loupe = !loupe; if (!loupe) souris = null; majCouches(); };
   const effacerSurligne = () => {
     surligneVu = false;
+    memoire.surligne = null; // la meme reponse, redemandee, recadrera le globe
+    majMarques();
     majCouches();
     // Python oublie la reponse : le prochain rendu n'en a plus.
     if (setStateValue) setStateValue('surligne_efface', Date.now());
@@ -2329,7 +2621,7 @@ export default function (component) {
       const gc = choisi >= 0 && mode !== 'temps' ? 1 : 0;
       if (Math.abs(glissement - gc) > 0.002) {
         glissement += (gc - glissement) * lisse;
-        cx = cxRepos + (cxSuivi - cxRepos) * glissement;
+        placer();
         sale = true;
       }
       if (choisi >= 0 && memoire.camera && mode !== 'temps' && !glisse) {
@@ -2408,8 +2700,13 @@ export default function (component) {
   };
   curseur.addEventListener('input', glisserFrise);
 
-  const interrompre = () => {
-    if (trajet && trajet.entree) majProche(proches);
+  // `surPlace` : le visiteur tire le globe, il le prend ou il en est. Sinon,
+  // couper l'arrivee la termine : le globe restait fige cote Pacifique.
+  const interrompre = (surPlace) => {
+    if (trajet && trajet.entree) {
+      majProche(proches);
+      if (surPlace !== true) { vue.lon = trajet.vers.lon; vue.lat = trajet.vers.lat; zoom = trajet.vers.zoom; }
+    }
     trajet = null;
   };
   function deplace() {
@@ -2457,9 +2754,14 @@ export default function (component) {
   };
   const surGlobe = (x, y) => (x - cx) ** 2 + (y - cy) ** 2 <= (R * zoom * (1 + RELIEF + 0.04)) ** 2;
   const plusProche = (x, y, rayon) => {
+    // Les avions en avant d'abord : les autres, estompes, ne genent pas.
+    const devant = enAvant ? plusProcheDe(x, y, rayon, true) : -1;
+    return devant >= 0 ? devant : plusProcheDe(x, y, rayon, false);
+  };
+  const plusProcheDe = (x, y, rayon, enAvantSeuls) => {
     let meilleur = -1, d2 = rayon * rayon;
     for (let i = 0; i < N; i++) {
-      if (!vu[i]) continue;
+      if (!vu[i] || (enAvantSeuls && !estMarque[i])) continue;
       const dx = sx[i] - x, dy = sy[i] - y;
       const d = dx * dx + dy * dy;
       if (d < d2) { d2 = d; meilleur = i; }
@@ -2502,9 +2804,12 @@ export default function (component) {
   };
 
   const appui = (e) => {
+    // Ni le clic droit, ni le second doigt d'un pincement ne tirent le globe.
+    if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const [x, y] = local(e);
     if (!cockpit && !surGlobe(x, y)) return;
-    interrompre();
+    // Un simple appui n'arrete pas l'arrivee du globe ; le tirer, si.
+    if (trajet && !trajet.entree) interrompre();
     glisse = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, tire: false };
     elan.lon = elan.lat = 0;
     toile.setPointerCapture(e.pointerId);
@@ -2535,6 +2840,7 @@ export default function (component) {
     if (!glisse.tire && Math.hypot(e.clientX - glisse.x0, e.clientY - glisse.y0) < 5) return;
     if (!glisse.tire) {
       glisse.tire = true;
+      interrompre(true);
       racine.classList.add('tourne');
       memoire.camera = false; // le visiteur reprend la main
     }
@@ -2552,7 +2858,7 @@ export default function (component) {
     sale = true;
   };
   const lache = (e) => {
-    if (!glisse) return;
+    if (!glisse || !e.isPrimary) return;
     const clic = !glisse.tire;
     // Lache apres un arret : pas d'elan, le globe reste ou on l'a pose.
     if (!glisse.quand || performance.now() - glisse.quand > 80) elan.lon = elan.lat = 0;
@@ -2646,9 +2952,12 @@ export default function (component) {
     boutonLoupe.removeEventListener('click', basculerLoupe);
     boutonCockpit.removeEventListener('click', clicCockpit);
     bandeau.querySelector('.c-effacer').removeEventListener('click', effacerSurligne);
+    ecouteursRecherche.forEach(([el, type, f]) => el.removeEventListener(type, f));
+    document.removeEventListener('skytrace:recherche', rechercheDemandee);
     memoire.regard = regard;
   };
   instances.set(parentElement, nettoyer);
+  rechercheDemandee();
   return nettoyer;
 }
 """

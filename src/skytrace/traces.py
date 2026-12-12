@@ -26,6 +26,7 @@ appareil inscrit aux programmes PIA ou LADD n'est pas décrit.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import threading
@@ -126,6 +127,15 @@ def icao_valide(valeur: Any) -> str | None:
     return candidat if _ICAO24.fullmatch(candidat) else None
 
 
+def _attente(entete: str | None) -> float:
+    """La pause demandée par `Retry-After`, en secondes ; dix minutes sinon."""
+    try:
+        secondes = float(entete or "600")
+    except ValueError:
+        return 600.0
+    return secondes if math.isfinite(secondes) else 600.0
+
+
 def fetch_trace(
     icao: str,
     *,
@@ -140,18 +150,25 @@ def fetch_trace(
     possede = http is None
     http = http or httpx.Client(timeout=timeout, follow_redirects=False)
     try:
-        reponse = http.get(TRACE_URL.format(icao=propre), headers={"User-Agent": USER_AGENT})
-        if reponse.status_code == 429:
-            try:
-                attente = float(reponse.headers.get("Retry-After", "600"))
-            except ValueError:
-                attente = 600.0
-            budget.reposer(attente)
-            logger.info("Trace adsb.lol refusée (quota) : pause de %.0f s", attente)
-            return None
-        if reponse.status_code != 200 or len(reponse.content) > TAILLE_MAX:
-            return None
-        corps = reponse.json()
+        with http.stream(
+            "GET", TRACE_URL.format(icao=propre), headers={"User-Agent": USER_AGENT}
+        ) as reponse:
+            if reponse.status_code == 429:
+                attente = _attente(reponse.headers.get("Retry-After"))
+                budget.reposer(attente)
+                logger.info("Trace adsb.lol refusée (quota) : pause de %.0f s", attente)
+                return None
+            if reponse.status_code != 200:
+                return None
+            # La taille se compte EN LISANT, une fois décompressée : mesurée
+            # après coup, une réponse démesurée aurait déjà rempli la mémoire.
+            lu = bytearray()
+            for morceau in reponse.iter_bytes():
+                lu += morceau
+                if len(lu) > TAILLE_MAX:
+                    logger.warning("Trace adsb.lol trop lourde pour %s : abandon", propre)
+                    return None
+        corps = json.loads(lu)
     except (httpx.HTTPError, ValueError) as exc:
         logger.debug("Trace adsb.lol indisponible pour %s : %s", propre, exc)
         return None

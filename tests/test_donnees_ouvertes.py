@@ -139,3 +139,16 @@ def test_limiteur_partage():
     temps[0] = 1.0
     assert limiteur.prendre(), "un jeton par seconde à 60 par minute"
     assert not limiteur.prendre()
+
+
+def test_la_page_et_un_telechargement_lisent_la_base_ensemble(base):
+    """DuckDB refuse deux configurations sur un fichier ouvert : toute la page
+    passe donc par `lecture`, et la console par son propre processus."""
+    with ouvert.lecture(base) as page:
+        assert page.execute("select count(*) from dim_airline").fetchone() == (1,)
+        assert ouvert.exporter(base, "dim_airline", "csv")
+        assert Sandbox(base).run("select * from dim_airline").row_count == 1
+    source = (Path(__file__).resolve().parents[1] / "dashboard" / "donnees.py").read_text(
+        encoding="utf-8"
+    )
+    assert "duckdb.connect" not in source

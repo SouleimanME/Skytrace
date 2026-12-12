@@ -153,13 +153,13 @@ def lire(settings: Settings) -> Direct:
         message = (
             "quota du direct atteint pour aujourd'hui"
             if type(exc).__name__ == "CreditBudgetExceededError"
-            else "OpenSky ne repond pas"
+            else "OpenSky ne répond pas"
         )
         return Direct(positions=None, lu_le=maintenant, erreur=message)
 
     positions, ecartees = vers_positions(releve.vectors, releve.snapshot_ts)
     if positions.empty:
-        return Direct(positions=None, lu_le=maintenant, erreur="reponse vide d'OpenSky")
+        return Direct(positions=None, lu_le=maintenant, erreur="réponse vide d'OpenSky")
     return Direct(positions=positions, lu_le=releve.snapshot_at, ecartees=ecartees)
 
 
@@ -185,7 +185,7 @@ class LecteurDirect:
             direct = self._lire()
         except Exception as exc:  # noqa: BLE001 - `lire` ne leve pas ; filet
             logger.warning("Lecture du direct en echec : %s", exc)
-            direct = Direct(positions=None, lu_le=datetime.now(UTC), erreur="lecture en echec")
+            direct = Direct(positions=None, lu_le=datetime.now(UTC), erreur="lecture en échec")
         with self._verrou:
             self._resultat = (tranche, direct)
 

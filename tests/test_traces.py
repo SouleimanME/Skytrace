@@ -167,6 +167,28 @@ def test_une_pause_demandee_est_bornee_a_un_jour():
     assert budget.prendre(T0 + 86400 + 1)
 
 
+def test_une_reponse_demesuree_est_abandonnee_en_route():
+    """Compressee, elle tient en quelques ko : la taille se compte une fois lue."""
+    lus = []
+
+    def morceaux():
+        for _ in range(200):
+            lus.append(1)
+            yield b" " * 1_000_000
+
+    reponse = httpx.Response(200, content=morceaux())
+    assert traces.fetch_trace("3c6444", http=client(reponse), budget=traces.Budget()) is None
+    assert len(lus) < 20
+
+
+@pytest.mark.parametrize(
+    ("entete", "attendu"),
+    [("120", 120), (None, 600), ("demain", 600), ("inf", 600), ("nan", 600)],
+)
+def test_la_pause_demandee_est_lue_sans_lever(entete, attendu):
+    assert traces._attente(entete) == attendu
+
+
 # -- Ce que la fiche en écrit (fonctions de dashboard/app.py) -----------------
 APP = Path(__file__).resolve().parents[1] / "dashboard" / "app.py"
 ARBRE = ast.parse(APP.read_text(encoding="utf-8"))

@@ -20,11 +20,19 @@ aucune n'est laissee seule.
 3. Bornes d'execution : memoire, fils, delai (la requete est interrompue),
    nombre de lignes rendues. Une jointure cartesienne coute une erreur,
    pas le conteneur.
+
+Et le tout dans un PROCESSUS A PART, sans les cles du deploiement, dont la
+memoire est surveillee de l'exterieur : celle que DuckDB ne compte pas
+(`repeat('a', 1000000000)`) emporterait sinon le site. Voir `isole.py`.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -32,6 +40,9 @@ from pathlib import Path
 
 import duckdb
 import pandas as pd
+import pyarrow as pa
+
+from skytrace.agent import isole
 
 #: Longueur maximale d'une requete. Une requete legitime sur ces marts tient
 #: en quelques centaines de caracteres ; au-dela, c'est un abus ou une boucle.
@@ -47,8 +58,27 @@ DEFAULT_TIMEOUT_SECONDS = 20.0
 
 #: Bornes du moteur pour une session d'agent. Volontairement basses : le
 #: tableau de bord tourne dans le meme conteneur, et c'est lui qui compte.
-SESSION_MEMORY_LIMIT = "768MB"
+SESSION_MEMORY_LIMIT = "512MB"
 SESSION_THREADS = 2
+
+#: Memoire RESIDENTE au-dela de laquelle le processus de la requete est tue.
+#: Au-dessus de la limite de DuckDB, qui doit avoir le temps de refuser
+#: proprement une requete seulement trop gourmande.
+PROCESSUS_OCTETS_MAX = 800_000_000
+
+#: Taille d'un resultat. Le visiteur en lit quelques ecrans, le modele moins.
+RESULTAT_OCTETS_MAX = 16_000_000
+
+#: Temps accorde au demarrage du processus, en plus du delai de la requete.
+DEMARRAGE_SECONDES = 15.0
+
+#: Requetes executees en meme temps, tous visiteurs confondus. Les autres
+#: attendent leur tour : deux plafonds memoire, pas dix.
+PLACES = threading.BoundedSemaphore(2)
+
+MESSAGE_MEMOIRE = (
+    "Mémoire insuffisante pour cette requête. Agréger avant de joindre, ou restreindre la période."
+)
 
 
 class UnsafeQueryError(ValueError):
@@ -79,7 +109,7 @@ def validate(sql: str) -> str:
     analyser n'execute rien et ne touche pas a l'entrepot.
     """
     if not isinstance(sql, str) or not sql.strip():
-        raise UnsafeQueryError("Requete vide.")
+        raise UnsafeQueryError("Requête vide.")
 
     texte = sql.strip()
     # Un point-virgule final est une habitude d'ecriture, pas une seconde
@@ -89,7 +119,7 @@ def validate(sql: str) -> str:
 
     if len(texte) > MAX_QUERY_CHARS:
         raise UnsafeQueryError(
-            f"Requete trop longue ({len(texte)} caracteres, maximum {MAX_QUERY_CHARS})."
+            f"Requête trop longue ({len(texte)} caractères, maximum {MAX_QUERY_CHARS})."
         )
 
     with duckdb.connect() as analyseur:
@@ -98,12 +128,137 @@ def validate(sql: str) -> str:
 
     if analyse.get("error"):
         raise UnsafeQueryError(
-            "Seules les requetes de lecture (SELECT, WITH ... SELECT) sont "
-            f"autorisees. Detail du parseur : {analyse.get('error_message', 'inconnu')}"
+            "Seules les requêtes de lecture (SELECT, WITH ... SELECT) sont "
+            f"autorisées. Détail du parseur : {analyse.get('error_message', 'inconnu')}"
         )
     if len(analyse.get("statements", [])) != 1:
         raise UnsafeQueryError("Une seule instruction par appel.")
     return texte
+
+
+def memoire_residente(processus: subprocess.Popen) -> int | None:
+    """Octets occupes par le processus, ou None si on ne sait pas le lire."""
+    try:
+        if sys.platform == "win32":
+            return _memoire_windows(int(processus._handle))
+        with open(f"/proc/{processus.pid}/status", encoding="ascii", errors="replace") as statut:
+            for ligne in statut:
+                if ligne.startswith("VmRSS:"):
+                    return int(ligne.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _memoire_windows(poignee: int) -> int | None:
+    import ctypes
+
+    class Compteurs(ctypes.Structure):
+        _fields_ = [("cb", ctypes.c_uint32), ("defauts", ctypes.c_uint32)] + [
+            (nom, ctypes.c_size_t) for nom in ("pic", "residente", "a", "b", "c", "d", "e", "f")
+        ]
+
+    compteurs = Compteurs()
+    compteurs.cb = ctypes.sizeof(compteurs)
+    lu = ctypes.windll.kernel32.K32GetProcessMemoryInfo(
+        ctypes.c_void_p(poignee), ctypes.byref(compteurs), compteurs.cb
+    )
+    return int(compteurs.residente) if lu else None
+
+
+def _environnement() -> dict[str, str]:
+    """L'environnement de la requete : rien des cles ni des reglages du site."""
+    utiles = ("SYSTEMROOT", "TEMP", "TMP", "LD_LIBRARY_PATH", "LANG")
+    return {nom: os.environ[nom] for nom in utiles if nom in os.environ}
+
+
+def _executer(base: str, sql: str, delai: float) -> pd.DataFrame:
+    """Le resultat de `sql`, calcule par un processus surveille (`isole.py`)."""
+    demande = json.dumps(
+        {
+            "base": os.path.abspath(base),
+            "sql": sql,
+            "delai": delai,
+            "memoire": SESSION_MEMORY_LIMIT,
+            "fils": SESSION_THREADS,
+            "octets": RESULTAT_OCTETS_MAX,
+            "chemins": [os.path.abspath(p) for p in sys.path if p],
+        }
+    ).encode("utf-8")
+    trop_long = QueryFailedError(
+        f"Requête interrompue après {delai:g} s. "
+        "Agréger davantage ou filtrer sur une période plus courte."
+    )
+
+    if not PLACES.acquire(timeout=delai + DEMARRAGE_SECONDES):
+        raise QueryFailedError("Trop de requêtes en cours. Réessayer dans un instant.")
+    try:
+        # Sous Windows, le python d'un environnement virtuel n'est qu'un
+        # lanceur : c'est son enfant qu'il faudrait surveiller.
+        python = getattr(sys, "_base_executable", None) if sys.platform == "win32" else None
+        processus = subprocess.Popen(  # noqa: S603 - notre interpreteur, notre script
+            [python or sys.executable, "-I", "-W", "ignore", isole.__file__],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=_environnement(),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        fini, trop_gros = threading.Event(), threading.Event()
+
+        def surveiller() -> None:
+            while not fini.wait(0.02):
+                if (memoire_residente(processus) or 0) > PROCESSUS_OCTETS_MAX:
+                    trop_gros.set()
+                    processus.kill()
+                    return
+
+        garde = threading.Thread(target=surveiller, daemon=True)
+        garde.start()
+        try:
+            sortie, _ = processus.communicate(demande, timeout=delai + DEMARRAGE_SECONDES)
+        except subprocess.TimeoutExpired:
+            raise trop_long from None
+        finally:
+            fini.set()
+            # La page du visiteur peut avoir ete coupee en route : aucune
+            # requete ne survit a celui qui l'a posee.
+            if processus.poll() is None:
+                with contextlib.suppress(OSError):
+                    processus.kill()
+            garde.join()
+            processus.wait()
+            processus.stdout.close()
+    except OSError as exc:
+        raise QueryFailedError("Exécution impossible pour le moment.") from exc
+    finally:
+        PLACES.release()
+
+    if trop_gros.is_set():
+        raise QueryFailedError(MESSAGE_MEMOIRE)
+    entete, _, corps = sortie.partition(b"\n")
+    try:
+        reponse = json.loads(entete)
+    except ValueError:
+        # Tue par le systeme avant d'avoir repondu : presque toujours la memoire.
+        raise QueryFailedError(MESSAGE_MEMOIRE) from None
+    erreur = reponse["erreur"]
+    if erreur == "delai":
+        raise trop_long
+    if erreur == "memoire":
+        raise QueryFailedError(MESSAGE_MEMOIRE)
+    if erreur == "volume":
+        raise QueryFailedError("Résultat trop volumineux. Choisir moins de colonnes, ou agréger.")
+    if erreur:
+        raise QueryFailedError(reponse.get("message", "Requête impossible."))
+
+    with pa.ipc.open_stream(corps) as flux:
+        table = flux.read_all()
+    # DuckDB convertit, et non pyarrow : les types du tableau restent ceux que
+    # rendait `execute(...).df()`.
+    with duckdb.connect() as conversion:
+        conversion.execute("SET TimeZone = 'UTC'")
+        return conversion.from_arrow(table).df()
 
 
 class Sandbox:
@@ -126,29 +281,10 @@ class Sandbox:
         self.timeout_seconds = timeout_seconds
 
     def connect(self) -> duckdb.DuckDBPyConnection:
+        """La meme connexion fermee, DANS ce processus : pour le SQL du code seul."""
         if not self.database.exists():
-            raise QueryFailedError(f"Entrepot introuvable : {self.database.name}")
-        connection = duckdb.connect(
-            str(self.database),
-            read_only=True,
-            config={
-                "enable_external_access": False,
-                # Une fonction inconnue declenchait l'installation automatique
-                # d'une extension (httpfs pour `current_setting('s3_...')`).
-                # L'acces externe coupe la faisait echouer ; on ne la tente
-                # plus du tout.
-                "autoinstall_known_extensions": False,
-                "autoload_known_extensions": False,
-                "allow_community_extensions": False,
-                "allow_persistent_secrets": False,
-                "memory_limit": SESSION_MEMORY_LIMIT,
-                "threads": SESSION_THREADS,
-            },
-        )
-        connection.execute("SET TimeZone = 'UTC'")
-        # Plus aucun reglage modifiable pour le reste de la session.
-        connection.execute("SET lock_configuration = true")
-        return connection
+            raise QueryFailedError(f"Entrepôt introuvable : {self.database.name}")
+        return isole.ouvrir(str(self.database), memoire=SESSION_MEMORY_LIMIT, fils=SESSION_THREADS)
 
     def run(self, sql: str, *, max_rows: int | None = None) -> QueryResult:
         requete = validate(sql)
@@ -163,26 +299,10 @@ class Sandbox:
             "select * from (\n" + requete + "\n) as resultat limit " + str(plafond + 1)  # noqa: S608
         )
 
+        if not self.database.exists():
+            raise QueryFailedError(f"Entrepôt introuvable : {self.database.name}")
         debut = time.perf_counter()
-        with self.connect() as connection:
-            minuterie = threading.Timer(self.timeout_seconds, connection.interrupt)
-            minuterie.start()
-            try:
-                frame = connection.execute(enveloppe).df()
-            except duckdb.InterruptException as exc:
-                raise QueryFailedError(
-                    f"Requete interrompue apres {self.timeout_seconds:.0f} s. "
-                    "Agreger davantage ou filtrer sur une periode plus courte."
-                ) from exc
-            except duckdb.OutOfMemoryException as exc:
-                raise QueryFailedError(
-                    "Memoire insuffisante pour cette requete. Agreger avant de joindre, "
-                    "ou restreindre la periode."
-                ) from exc
-            except duckdb.Error as exc:
-                raise QueryFailedError(f"{type(exc).__name__}: {exc}") from exc
-            finally:
-                minuterie.cancel()
+        frame = _executer(str(self.database), enveloppe, self.timeout_seconds)
 
         tronque = len(frame) > plafond
         if tronque:

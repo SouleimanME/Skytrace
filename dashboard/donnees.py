@@ -80,10 +80,9 @@ def _export(base: str, nom: str, format_: str) -> bytes:
 @st.cache_data(show_spinner=False, max_entries=16)
 def _lire(base: str, sql: str, params: tuple = ()) -> pd.DataFrame:
     """Lectures du code de la page (pas du visiteur) sur la base isolée."""
-    import duckdb
+    from skytrace.donnees_ouvertes import lecture
 
-    with duckdb.connect(base, read_only=True, config={"enable_external_access": False}) as c:
-        c.execute("SET TimeZone = 'UTC'")
+    with lecture(base) as c:
         return c.execute(sql, list(params)).df()
 
 

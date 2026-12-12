@@ -4,6 +4,7 @@ Le pipeline produit un entrepot propre, teste et documente. Cette couche le
 rend interrogeable par un agent Claude, sans rien lui ceder de ses garanties :
 
     sql.py         bac a sable SQL (lecture seule, sans acces fichier, borne)
+    isole.py       la requete, dans un processus a part, borne et sans les cles
     catalog.py     description des marts, tiree de DuckDB et de la doc dbt
     tools.py       les outils exposes a l'agent, et leurs artefacts
     prompts.py     la consigne systeme, et ce qu'elle interdit

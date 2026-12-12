@@ -88,14 +88,30 @@ src = ["src", "dashboard", "tests"]
 # trois injections SQL par interpolation de chaine, dont une alimentee
 # directement par la ligne de commande. Un audit ponctuel ne protege que le
 # jour ou il est fait ; la regle, elle, protege chaque commit.
-select = ["E", "F", "I", "UP", "B", "SIM", "N", "S"]
+#
+# C90 et PLR09xx = tailles maximales, fixees apres le decoupage d'un tableau de
+# bord de 6 300 lignes : une fonction trop longue ou trop ramifiee fait echouer
+# la CI. ARG, ERA, RET, PERF, PLW = code mort ou inutile. La taille des
+# fichiers et le sens des dependances sont verifies par tests/test_structure.py.
+select = [
+    "E", "F", "I", "UP", "B", "SIM", "N", "S",
+    "C90", "PLR0912", "PLR0915", "ARG", "ERA", "RET", "PERF", "PLW",
+]
 ignore = ["E501"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.pylint]
+max-branches = 12
+max-statements = 50
 
 [tool.ruff.lint.per-file-ignores]
 # Un test EST une suite d'assertions : `assert` y est l'outil, pas un risque.
 # Les valeurs factices y sont voulues, et le sous-processus lance est le
 # notre.
-"tests/**" = ["S101", "S105", "S106", "S603", "S607"]
+# Une fausse fonction garde la signature de la vraie, arguments inutiles compris.
+"tests/**" = ["S101", "S105", "S106", "S603", "S607", "ARG", "PLW0108", "PERF401"]
 # Le tableau de bord relance dbt sur lui-meme : le binaire est `sys.executable`
 # et les arguments sont construits ici, jamais recus.
 "dashboard/socle/reconstruction.py" = ["S603"]

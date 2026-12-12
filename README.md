@@ -90,6 +90,8 @@ flowchart LR
 | Construire la table de faits à mémoire bornée | [`warehouse/tranches.py`](src/skytrace/warehouse/tranches.py) |
 | Publier sans jamais servir un fichier à moitié écrit | [`warehouse/service.py`](src/skytrace/warehouse/service.py) |
 
+Pour modifier le projet, [CONTRIBUTING](CONTRIBUTING.md) dit où va quoi et ce que la CI refuse.
+
 ## Lancer en local
 
 Sans compte ni configuration, sur Python 3.11 ou plus :

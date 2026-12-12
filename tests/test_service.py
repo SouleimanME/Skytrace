@@ -75,6 +75,19 @@ def test_publier_puis_telecharger(settings, entrepot, tmp_path):
     assert service.telecharger(settings, destination) == "a_jour"
 
 
+def test_l_avancement_va_jusqu_au_dernier_octet(settings, entrepot, tmp_path, monkeypatch):
+    manifeste = service.publier(settings, jours=7)
+    monkeypatch.setattr(service, "_BLOC", 4096)
+    vus = []
+    service.telecharger(
+        settings, tmp_path / "x.duckdb", avancement=lambda recu, total: vus.append((recu, total))
+    )
+    recus = [recu for recu, _ in vus]
+    assert len(vus) > 1
+    assert recus == sorted(recus)
+    assert vus[-1] == (manifeste["octets"], manifeste["octets"])
+
+
 def test_aucun_manifeste_nest_pas_une_erreur(settings, tmp_path):
     assert service.telecharger(settings, tmp_path / "x.duckdb") == "absent"
 

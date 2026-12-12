@@ -18,6 +18,7 @@ import streamlit as st
 
 from skytrace import donnees_ouvertes as ouvert
 from skytrace.agent.sql import QueryFailedError, Sandbox, UnsafeQueryError
+from socle.chargement import attente
 
 #: Requêtes par session de navigateur. Au-delà, la console se tait jusqu'au
 #: rechargement ; le seau partagé (`LIMITEUR`) borne, lui, l'ensemble.
@@ -60,7 +61,7 @@ def _limiteur() -> ouvert.Limiteur:
     return ouvert.Limiteur(capacite=30, par_minute=30)
 
 
-@st.cache_resource(show_spinner="Préparation des tables ouvertes…", max_entries=2)
+@st.cache_resource(show_spinner=False, max_entries=2)
 def _base(entrepot: str, version: int) -> tuple[str, dict[str, int]]:
     """La base isolée de cette version de l'entrepôt (sa date de modification)."""
     dossier = Path(tempfile.gettempdir()) / "skytrace-ouvert"
@@ -109,7 +110,8 @@ def page_donnees(entrepot: Path, dbt_project_dir: Path, theme, graphique: Callab
     if not entrepot.exists():
         st.info("L'entrepôt de la démo n'est pas encore disponible. Revenez dans un instant.")
         return
-    base, comptes = _base(str(entrepot), entrepot.stat().st_mtime_ns)
+    with attente("Préparation des tables ouvertes"):
+        base, comptes = _base(str(entrepot), entrepot.stat().st_mtime_ns)
 
     _couverture(base, comptes, theme, graphique)
     _tables(base, comptes, dbt_project_dir)

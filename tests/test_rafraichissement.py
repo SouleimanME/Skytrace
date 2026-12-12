@@ -15,7 +15,6 @@ Streamlit est neutralise pour cette relance-la comme pour les autres.
 from __future__ import annotations
 
 import ast
-import contextlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -170,20 +169,21 @@ def entrepot(tmp_path, monkeypatch):
             def clear():
                 etat["vidages"] += 1
 
-        @staticmethod
-        def spinner(_texte):
-            return contextlib.nullcontext()
-
     class FauxFond:
         @property
         def etat(self):
             return etat["etat"]
 
+        recu = total = 0
+        en_cours = False
+
         def demander(self):
             etat["demandes"] += 1
+            self.en_cours = True
             return True
 
         def attendre(self, delai_s=None):
+            self.en_cours = False
             etat["attentes"] += 1
             if etat["etat"] != "absent":
                 fichier.write_bytes(b"entrepot")

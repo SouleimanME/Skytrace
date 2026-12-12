@@ -380,13 +380,20 @@ def lire_manifeste(settings: Settings) -> dict | None:
         return None
 
 
-def telecharger(settings: Settings, destination: Path) -> str:
+def telecharger(
+    settings: Settings,
+    destination: Path,
+    avancement: Callable[[int, int], None] | None = None,
+) -> str:
     """Met `destination` a jour depuis le manifeste. Rend "absent", "a_jour" ou "telecharge".
 
     Le fichier est telecharge a cote de la destination, verifie, puis mis en
     place par un renommage atomique : les connexions deja ouvertes finissent
     sur l'ancien fichier, les suivantes ouvrent le nouveau. Une empreinte
     fausse leve `ValueError` et laisse l'ancien fichier en place.
+
+    `avancement(recu, total)`, en octets, est appele a chaque bloc ecrit. Le
+    total vient du manifeste ; il vaut 0 s'il n'y figure pas.
     """
     manifeste = lire_manifeste(settings)
     if manifeste is None:
@@ -410,6 +417,7 @@ def telecharger(settings: Settings, destination: Path) -> str:
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporaire = destination.with_name(destination.name + ".telechargement")
     sha = hashlib.sha256()
+    recu, total = 0, int(manifeste.get("octets") or 0)
     try:
         with (
             fs.open_input_stream(f"{racine}/{manifeste['cle']}") as entree,
@@ -418,6 +426,9 @@ def telecharger(settings: Settings, destination: Path) -> str:
             while bloc := entree.read(_BLOC):
                 sha.update(bloc)
                 sortie.write(bloc)
+                recu += len(bloc)
+                if avancement is not None:
+                    avancement(recu, total)
         if sha.hexdigest() != manifeste["sha256"]:
             raise ValueError(
                 f"empreinte inattendue pour {manifeste['cle']} : fichier tronque ou altere"
@@ -470,6 +481,19 @@ class TelechargementDeFond:
         self.etat: str | None = None
         #: Cause du dernier echec, None si la derniere verification a abouti.
         self.erreur: str | None = None
+        #: Octets recus et attendus du telechargement en cours, pour l'affichage.
+        self.recu = 0
+        self.total = 0
+
+    @property
+    def en_cours(self) -> bool:
+        """Vrai tant qu'un fil verifie ou telecharge."""
+        fil = self._fil
+        return fil is not None and fil.is_alive()
+
+    def noter(self, recu: int, total: int) -> None:
+        """A passer a `telecharger` : garde l'avancement du fil en cours."""
+        self.recu, self.total = recu, total
 
     def demander(self) -> bool:
         """Lance une verification si l'intervalle est ecoule. Ne bloque jamais.
@@ -483,6 +507,7 @@ class TelechargementDeFond:
             if self._derniere is not None and maintenant - self._derniere < self._intervalle_s:
                 return False
             self._derniere = maintenant
+            self.recu = self.total = 0
             self._fil = threading.Thread(
                 target=self._executer, name="telechargement-entrepot", daemon=True
             )

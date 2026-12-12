@@ -119,7 +119,7 @@ def _needs_rebuild() -> bool:
     return (not duckdb_path.exists()) or duckdb_path.stat().st_mtime < newest
 
 
-@st.cache_resource(show_spinner="Mise à jour des données...")
+@st.cache_resource(show_spinner=False)
 def ensure_warehouse_built(bucket: int) -> None:
     """Reconstruit les marts à partir du lac LOCAL si nécessaire.
 

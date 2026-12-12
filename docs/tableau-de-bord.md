@@ -60,6 +60,15 @@ n'importe qui, chaque valeur est validée à l'arrivée, et un filtre n'est pos�
 que s'il figure parmi ceux que la page propose
 ([`liens.py`](../dashboard/liens.py)).
 
+## Pendant un chargement
+
+Un avion roule sur une piste et décolle quand c'est prêt. Sa position est l'avancement
+réel quand il est connu : octets reçus de l'entrepôt au démarrage du serveur, puis
+sections affichées à la première visite. Sinon (un filtre, une rédaction de Claude)
+l'animation tourne en boucle sans annoncer de pourcentage. Elle ne s'affiche qu'après
+six dixièmes de seconde, et reste immobile si le système demande moins de mouvement
+([`chargement.py`](../dashboard/socle/chargement.py)).
+
 ## Limites connues
 
 Elles sont assumées et documentées plutôt que masquées :

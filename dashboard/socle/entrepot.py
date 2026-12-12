@@ -13,6 +13,7 @@ import streamlit as st
 
 import memoire
 from skytrace.warehouse.duck import WAREHOUSE_TIMEZONE
+from socle import chargement
 from socle.reconstruction import ensure_warehouse_built
 from socle.reglages import LECTURE_DUCKDB, SETTINGS, logger
 
@@ -87,10 +88,11 @@ def telechargement_de_fond():
     """Le telechargeur partage par toutes les sessions (un seul fil a la fois)."""
     from skytrace.warehouse import service
 
-    return service.TelechargementDeFond(
-        lambda: service.telecharger(SETTINGS, SETTINGS.resolved_duckdb_path),
+    fond = service.TelechargementDeFond(
+        lambda: service.telecharger(SETTINGS, SETTINGS.resolved_duckdb_path, avancement=fond.noter),
         intervalle_s=VERIFICATION_ENTREPOT_S,
     )
+    return fond
 
 
 @st.cache_resource
@@ -123,16 +125,14 @@ def assurer_entrepot() -> None:
     """
     creneau = int(time.time() // REBUILD_INTERVAL_SECONDS)
     if not SETTINGS.uses_r2:
-        ensure_warehouse_built(creneau)
+        with chargement.attente("Mise à jour des données"):
+            ensure_warehouse_built(creneau)
         return
 
     fond = telechargement_de_fond()
-    if SETTINGS.resolved_duckdb_path.exists():
-        fond.demander()
-    else:
-        with st.spinner("Téléchargement des données..."):
-            fond.demander()
-            fond.attendre()
+    rien_a_montrer = not SETTINGS.resolved_duckdb_path.exists()
+    fond.demander()
+    chargement.suivre_le_telechargement(fond, attendre=rien_a_montrer)
 
     # Un nouvel entrepot est en place : les resultats mis en cache decrivent
     # l'ancien. Une seule session vide les caches, une fois par version.

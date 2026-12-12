@@ -36,6 +36,7 @@ from skytrace.agent.quota import (
     DailySpend,
 )
 from skytrace.agent.tools import Artifact, Toolbox
+from socle.chargement import attente
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -554,7 +555,7 @@ def cached_briefing(snapshot_key: str, database: str) -> dict[str, Any]:
 def render_briefing(database: Path, snapshot_key: str) -> None:
     if not agent_available() or os.environ.get("SKYTRACE_BRIEFING", "1") == "0":
         return
-    with st.spinner("Rédaction de la lecture du relevé"):
+    with attente("Claude rédige la lecture du relevé"):
         briefing = cached_briefing(snapshot_key, str(database))
 
     points = "".join(
@@ -632,7 +633,7 @@ def render_lecture(figure: Any, cle: str, titre: str) -> None:
             st.caption("Plafond de lectures du jour atteint sur la démo. Revenez demain.")
             return
         try:
-            with st.spinner("Lecture du graphique"):
+            with attente("Claude lit le graphique"):
                 memoire[identifiant] = expliquer(donnees, client=anthropic_client())
             daily_spend().add("lectures", memoire[identifiant].get("cout_usd"))
         except Exception:  # noqa: BLE001 - une lecture manquée ne casse pas la page

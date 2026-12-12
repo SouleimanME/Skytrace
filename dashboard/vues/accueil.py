@@ -13,7 +13,8 @@ import copilote
 import hall
 import liens
 from skytrace import live
-from socle.cadre import hero_card, section, stat_card, status_chip
+from socle.cadre import hero_card, stat_card, status_chip
+from socle.chargement import Composition
 from socle.entrepot import assurer_entrepot, gardien, load, version_des_donnees
 from socle.reconstruction import schema_drift
 from socle.reglages import SETTINGS, logger
@@ -107,6 +108,8 @@ SECTIONS = (
         ("Méthode", render_method),
     ),
 )
+#: Celles du premier écran, avant les onglets (voir `_render_body`).
+SECTIONS_DE_TETE = 5
 
 
 def render() -> None:
@@ -140,7 +143,13 @@ def render() -> None:
     # En cas d'échec, elle est effacée pour que la veille retente à la minute.
     st.session_state["version_affichee"] = version_des_donnees()
     try:
-        _render_body()
+        # Le bandeau d'avancement ne sert qu'à la première composition de la
+        # visite : ensuite les caches répondent, et l'en-tête suffit.
+        premiere = not st.session_state.get("page_composee")
+        total = SECTIONS_DE_TETE + sum(map(len, SECTIONS))
+        with Composition(total, visible=premiere) as page:
+            _render_body(page)
+        st.session_state["page_composee"] = True
     except duckdb.IOException:
         st.session_state["version_affichee"] = None
         st.info("Mise à jour de l'entrepôt en cours, affichage dans un instant.")
@@ -234,7 +243,7 @@ def _render_indicateurs(overview: pd.Series, en_vol: list[int], airports_active:
     st.markdown(f'<div class="kpi-band">{cartes}</div>', unsafe_allow_html=True)
 
 
-def _render_body() -> None:
+def _render_body(page: Composition) -> None:
     # -- Fraîcheur ---------------------------------------------------------
     # Les cumuls viennent des tables agregees, qui couvrent tout l'historique.
     # La table detaillee, elle, peut n'en garder que les derniers jours (la
@@ -289,7 +298,7 @@ def _render_body() -> None:
 
     # Le premier ecran : le globe du dernier releve, rejoue a l'estime sous
     # le vrai soleil, et le titre de la page en volets. Voir dashboard/ciel.py.
-    section("Le globe", render_ciel, en_vol, last_seen)
+    page.section("Le globe", render_ciel, en_vol, last_seen)
 
     _render_fraicheur(last_seen, age_minutes)
     _render_indicateurs(overview, vol["aeronefs"].tolist(), int(airports_active))
@@ -298,22 +307,22 @@ def _render_body() -> None:
     # -- Indice carbone ----------------------------------------------------
     # L'analyse la plus originale du projet, dite en une phrase ici ; son
     # onglet suit directement le radar.
-    section("Indice carbone", render_carbone_entete)
+    page.section("Indice carbone", render_carbone_entete)
 
     # -- Departs -----------------------------------------------------------
     # Le sommaire des dix rubriques, avant tout le reste : ce qui se cache
     # sous les onglets et dans les autres pages se voit des le premier ecran.
-    section("Départs", render_departs, en_vol, int(airports_active))
+    page.section("Départs", render_departs, en_vol, int(airports_active))
 
     # -- Briefing IA -------------------------------------------------------
     # Une redaction par releve, partagee par toutes les sessions : la cle de
     # cache est l'horodatage du dernier releve, pas l'heure de la page.
-    section("Lecture du relevé", render_briefing_card, f"{last_seen:%d/%m %H:%M}")
+    page.section("Lecture du relevé", render_briefing_card, f"{last_seen:%d/%m %H:%M}")
 
     # -- Ecarts a la normale -----------------------------------------------
     # Le briefing dit ce qui est grand ; cette section dit ce qui est
     # inhabituel. Calcul SQL pur (fct_airport_daily_deviation), sans modele.
-    section("Écarts à la normale", render_ecarts)
+    page.section("Écarts à la normale", render_ecarts)
 
     # -- Onglets -----------------------------------------------------------
     # Le Python de TOUS les onglets s'exécute à chaque passage ; seul le
@@ -323,7 +332,7 @@ def _render_body() -> None:
     for onglet, sections in zip(st.tabs(list(hall.ONGLETS)), SECTIONS, strict=True):
         with onglet:
             for titre, rendu in sections:
-                section(titre, rendu)
+                page.section(titre, rendu)
                 if len(sections) > 1:
                     st.divider()
         if sections[0][1] is render_radar:

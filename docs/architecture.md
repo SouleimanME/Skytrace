@@ -350,7 +350,7 @@ dbt/skytrace/         Transformations SQL, tests, macros
 orchestration/        Assets, contrôles, jobs et plannings Dagster
 dashboard/            Application Streamlit
     app.py              Assemble la page, sans rien calculer
-    socle/              Accès aux données, thème, mise en page
+    socle/              Accès aux données, thème, chargement, mise en page
     vues/               Une rubrique par module
     client/             CSS, JavaScript et gabarits envoyés au navigateur
     ciel.py             Les données du globe

@@ -146,7 +146,7 @@ def rgb_phases() -> dict[str, tuple[int, ...]]:
     return {phase: tuple(rgb(teinte)) for phase, teinte in couleurs_phases().items()}
 
 
-THEME_CSS = client.lire("theme.css")
+THEME_CSS = client.lire("theme.css") + client.lire("chargement.css")
 
 #: Fragments d'agent utilisateur des terminaux tenus en main.
 HANDHELD_HINTS = ("android", "iphone", "ipod", "ipad", "windows phone", "mobile")

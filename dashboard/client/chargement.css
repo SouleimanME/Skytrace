@@ -1,0 +1,110 @@
+/* L'attente : un avion roule sur la piste et décolle quand c'est prêt.
+
+   Trois usages du même dessin (voir `socle/chargement.py`) :
+   - `.decollage`          un bloc dans la page ; la position de l'avion EST
+                           l'avancement, quand on le connaît ;
+   - `.decollage.continu`  même bloc, en boucle, quand on ne le connaît pas ;
+   - le filet de l'en-tête pendant que le serveur recalcule, sans Python. */
+
+:root{
+  --avion:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 36'%3E%3Cpath d='M3 18C2 15 6 13 13 13H72C83 13 94 16 97 20C95 24 85 25 75 25H22C12 25 4 23 3 18Z'/%3E%3Cpath d='M8 14L3 1H11L25 14Z'/%3E%3Cpath d='M9 19L1 15H7L20 19Z'/%3E%3Cpath d='M42 21L27 35H35L61 21Z'/%3E%3Cpath d='M47 25H57A3 3 0 0 1 57 31H47Z'/%3E%3C/svg%3E");
+}
+
+.decollage{ max-width:46rem; margin:var(--s-5) 0; opacity:0; animation:decollage-vient .2s .25s forwards; }
+.decollage .scene{ position:relative; height:88px; overflow:hidden; border-bottom:2px solid var(--line-strong); }
+/* Les marques d'axe, comme sur une piste. */
+.decollage .scene::after{
+  content:""; position:absolute; left:0; right:0; bottom:3px; height:2px;
+  background:repeating-linear-gradient(90deg,var(--line-strong) 0 18px,transparent 18px 36px);
+}
+.decollage .roule{
+  position:absolute; left:0; bottom:0; height:3px; z-index:1;
+  background:var(--accent); transition:width .5s linear;
+}
+.decollage .avion{
+  position:absolute; z-index:2; width:62px; height:22px; margin-left:-31px;
+  background:var(--ink); -webkit-mask:var(--avion) center/contain no-repeat;
+  mask:var(--avion) center/contain no-repeat; transform-origin:30% 90%;
+  transition:left .5s linear, bottom .5s linear, transform .5s ease-out;
+}
+.decollage .legende{
+  display:flex; justify-content:space-between; gap:var(--s-4);
+  padding-top:var(--s-2); color:var(--muted); font-size:var(--t-sm);
+}
+.decollage .legende b{ color:var(--ink); font-weight:600; }
+.decollage .legende span{ font-variant-numeric:tabular-nums; white-space:nowrap; }
+
+.decollage.continu .avion{ left:4%; bottom:4px; animation:decollage-boucle 3.2s infinite; }
+.decollage.continu .roule{ animation:decollage-feux 3.2s infinite; }
+
+/* La page se compose : un filet sous l'en-tête, hors du flux, pour ne rien
+   déplacer pendant que les sections arrivent. */
+[data-testid="stLayoutWrapper"]:has(> .st-key-avancement){
+  position:absolute; width:0; height:0; overflow:visible;
+}
+.decollage.bandeau{
+  position:fixed; left:0; right:0; top:0; z-index:999991; max-width:none; margin:0;
+  pointer-events:none;
+}
+.decollage.bandeau .scene{ height:60px; border-bottom:0; }
+.decollage.bandeau .scene::after{ display:none; }
+.decollage.bandeau .avion{ width:45px; height:16px; margin-left:-40px; }
+.decollage.bandeau .legende{
+  position:absolute; right:var(--s-4); top:calc(60px + var(--s-2)); gap:var(--s-3);
+  padding:var(--s-1) var(--s-2); background:var(--raised); border:1px solid var(--line);
+  border-radius:var(--r); font-size:var(--t-xs);
+}
+
+/* La page est prête : l'avion quitte l'écran, et le bandeau avec lui. */
+.decollage.envol{ animation:decollage-s-efface .9s .5s forwards; }
+.decollage.envol .avion{ animation:decollage-envol .9s ease-in forwards; }
+.decollage.envol .legende{ display:none; }
+
+/* Le serveur recalcule (filtre, changement de page) : même filet, en boucle.
+   Rien avant six dixièmes de seconde : un calcul bref ne doit pas clignoter. */
+.stApp[data-test-script-state="running"]:not(:has(.decollage:not(.envol))) [data-testid="stHeader"]::before,
+.stApp[data-test-script-state="running"]:not(:has(.decollage:not(.envol))) [data-testid="stHeader"]::after{
+  content:""; position:absolute; pointer-events:none; opacity:0;
+}
+.stApp[data-test-script-state="running"]:not(:has(.decollage:not(.envol))) [data-testid="stHeader"]::after{
+  left:0; bottom:-1px; height:3px; background:var(--accent);
+  animation:decollage-vient .2s .6s forwards, decollage-feux 3.2s .6s infinite;
+}
+.stApp[data-test-script-state="running"]:not(:has(.decollage:not(.envol))) [data-testid="stHeader"]::before{
+  width:45px; height:16px; margin-left:-22px; background:var(--ink);
+  -webkit-mask:var(--avion) center/contain no-repeat; mask:var(--avion) center/contain no-repeat;
+  animation:decollage-boucle 3.2s .6s infinite;
+}
+
+@keyframes decollage-vient{ to{ opacity:1; } }
+@keyframes decollage-s-efface{ from{ opacity:1; } to{ opacity:0; visibility:hidden; } }
+@keyframes decollage-envol{ to{ left:108%; bottom:90px; transform:rotate(-14deg); } }
+@keyframes decollage-boucle{
+  0%  { left:0%;   bottom:2px;  transform:rotate(0);      opacity:0; animation-timing-function:ease-in; }
+  8%  { opacity:1; }
+  62% { left:58%;  bottom:2px;  transform:rotate(0);      animation-timing-function:linear; }
+  70% { left:68%;  bottom:4px;  transform:rotate(-12deg); }
+  94% { opacity:1; }
+  100%{ left:102%; bottom:52px; transform:rotate(-12deg); opacity:0; }
+}
+@keyframes decollage-feux{
+  0%  { width:0;    opacity:1; animation-timing-function:ease-in; }
+  62% { width:58%;  animation-timing-function:linear; }
+  92% { width:94%;  opacity:1; }
+  100%{ width:102%; opacity:0; }
+}
+
+/* Mouvement réduit : l'avion reste posé, la barre et le texte disent l'essentiel. */
+@media (prefers-reduced-motion: reduce){
+  .decollage, .decollage *,
+  .stApp[data-test-script-state="running"] [data-testid="stHeader"]::before,
+  .stApp[data-test-script-state="running"] [data-testid="stHeader"]::after{
+    animation:none !important; transition:none !important;
+  }
+  .decollage{ opacity:1; }
+  .decollage.envol{ display:none; }
+  .decollage.continu .roule{ width:100%; opacity:.35; }
+  .stApp[data-test-script-state="running"]:not(:has(.decollage:not(.envol))) [data-testid="stHeader"]::after{
+    width:100%; opacity:.6;
+  }
+}

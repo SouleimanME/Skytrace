@@ -197,9 +197,16 @@ export default function () {
   const navigation = (nom) =>
     [...doc.querySelectorAll('[data-testid="stTopNavLink"], [data-testid="stNavLink"]')]
       .find((l) => l.textContent.includes(nom));
+  let annonce = null;
   const marquer = () => {
     const actif = onglets().find((t) => t.getAttribute('aria-selected') === 'true');
     const nom = actif ? actif.textContent.trim() : null;
+    // L'adresse de la page dit l'onglet ouvert (voir liens.py).
+    if (nom && nom !== annonce) {
+      annonce = nom;
+      window.skytraceLien = Object.assign(window.skytraceLien || {}, { onglet: nom });
+      doc.dispatchEvent(new CustomEvent('skytrace:lien'));
+    }
     doc.querySelectorAll('.dock a[data-hall="onglet"]').forEach((a) => {
       if (a.dataset.cible !== nom) { a.removeAttribute('aria-current'); return; }
       if (a.getAttribute('aria-current') === 'true') return;
@@ -212,7 +219,7 @@ export default function () {
   };
 
   // -- Aller a une rubrique : un onglet, une page, le haut, un lien -------
-  const aller = (genre, cible, chemin) => {
+  const aller = (genre, cible, chemin, allure = doux()) => {
     if (genre === 'haut') {
       const haut = doc.querySelector('.st-key-ciel') || doc.querySelector('.block-container');
       if (haut) haut.scrollIntoView({ behavior: doux(), block: 'start' });
@@ -247,18 +254,25 @@ export default function () {
     onglet.click();
     marquer();
     const bloc = onglet.closest('[data-testid="stTabs"]');
-    requestAnimationFrame(() => bloc.scrollIntoView({ behavior: doux(), block: 'start' }));
+    requestAnimationFrame(() => bloc.scrollIntoView({ behavior: allure, block: 'start' }));
   };
+
+  doc.addEventListener('skytrace:onglet', (e) => {
+    // Arrivee par un lien : on y est tout de suite, sans faire defiler la page.
+    aller('onglet', String(e.detail), '#', 'auto');
+  });
 
   // -- Palette --------------------------------------------------------------
   const RUBRIQUES = __RUBRIQUES__;
   const MOTS = __MOTS__;
   const ACTIONS = [
     { nom: 'Revenir au globe', genre: 'haut', voir: 'Le premier écran : les avions du dernier relevé' },
+    { nom: 'Copier le lien de cette vue', genre: 'copier',
+      voir: 'L\'avion suivi, la recherche, l\'onglet et les filtres en cours' },
     { nom: 'Code source', genre: 'lien', chemin: 'https://github.com/SouleimanME/skytrace',
       voir: 'Le dépôt GitHub du projet, dans un nouvel onglet' },
   ];
-  const GENRES = { onglet: 'Onglet', page: 'Page', haut: 'Action', lien: 'Lien externe', avions: 'Globe' };
+  const GENRES = { onglet: 'Onglet', page: 'Page', haut: 'Action', copier: 'Action', lien: 'Lien externe', avions: 'Globe' };
   // NFKD : les accents tombent, et le 2 en indice de CO₂ redevient un 2.
   const plat = (s) => String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const rang = (e, q) => {
@@ -336,6 +350,16 @@ export default function () {
   const activer = (i) => {
     const e = visibles[i];
     if (!e) return;
+    if (e.genre === 'copier') {
+      const dire = (texte) => {
+        const voir = liste.querySelector('#palette-' + i + ' .p-voir');
+        if (voir) voir.textContent = texte;
+      };
+      navigator.clipboard.writeText(window.location.href).then(
+        () => { dire('Lien copié.'); setTimeout(fermer, 900); },
+        () => dire('Copie refusée par le navigateur : l\'adresse est dans la barre d\'adresse.'));
+      return;
+    }
     fermer(false);
     aller(e.genre, e.nom, e.chemin);
   };

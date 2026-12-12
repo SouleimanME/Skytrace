@@ -196,6 +196,7 @@ def charge_utile(
     aeroports: dict | None = None,
     routes: list[dict] | None = None,
     surligne: dict | None = None,
+    lien: dict | None = None,
 ) -> dict:
     """Ce que le navigateur recoit : des colonnes de nombres, compactes.
 
@@ -230,6 +231,8 @@ def charge_utile(
         "aeroports": aeroports,
         "routes": routes,
         "surligne": surligne,
+        # Ce que l'adresse demandait a l'arrivee (voir liens.py).
+        "lien": lien,
         # Les noms de chaque avion : le globe cherche sans le serveur.
         "societes": index_des_noms(positions),
     }
@@ -377,6 +380,7 @@ HTML = """
     <div class="f-boutons">
       <button class="f-complete" type="button" hidden>Fiche complète</button>
       <button class="f-cockpit" type="button" aria-pressed="false" hidden>Vue du cockpit</button>
+      <button class="f-lien" type="button">Copier le lien</button>
       <button class="f-fermer" type="button">Arrêter le suivi</button>
     </div>
   </aside>
@@ -390,6 +394,7 @@ HTML = """
   </div>
   <div class="trouve" role="status" hidden>
     <p><b class="t-titre"></b><span class="t-detail"></span></p>
+    <button class="t-lien" type="button">Copier le lien</button>
     <button class="t-effacer" type="button">Effacer</button>
   </div>
   <div class="couches" role="group" aria-label="Ce que montre le globe">
@@ -802,7 +807,7 @@ const memoire = {
   intro: false, vue: null, t: 0, enPause: null, zoom: 1, zoomVoulu: 1,
   suivi: null, camera: false, mode: 'releve', pos: 0, lecture: true,
   carbone: false, routes: false, loupe: false, cockpit: false, regard: 0, surligne: null,
-  recherche: null, demande: null,
+  recherche: null, demande: null, lien: false,
 };
 let terres = null, terresPretes = null;
 
@@ -1338,6 +1343,13 @@ export default function (component) {
   let pos = Math.min(memoire.pos || 0, temps ? temps.K - 1 : 0);
   let lecture = memoire.lecture && !calme;
   let enPause = memoire.enPause === null ? calme : memoire.enPause;
+  // L'adresse d'arrivee : l'avion a suivre, la recherche a refaire (plus bas).
+  const lien = !memoire.lien && data.lien ? data.lien : null;
+  memoire.lien = true;
+  if (lien && ids.includes(lien.avion)) {
+    memoire.suivi = memoire.demande = lien.avion; // Python a deja sa fiche
+    memoire.camera = true;
+  }
   let choisi = memoire.suivi ? ids.indexOf(memoire.suivi) : -1;
   if (choisi < 0) {
     memoire.suivi = null;
@@ -2362,9 +2374,27 @@ export default function (component) {
     ficheNote.textContent = note;
   };
 
+  // L'adresse de la page dit ce que le globe montre (voir liens.py).
+  const annoncer = () => {
+    window.skytraceLien = Object.assign(window.skytraceLien || {},
+      { avion: memoire.suivi || '', cherche: memoire.recherche || '' });
+    document.dispatchEvent(new CustomEvent('skytrace:lien'));
+  };
+  const copierLien = async (e) => {
+    const b = e.currentTarget;
+    let copie = false;
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      copie = true;
+    } catch (_) { /* refuse par le navigateur : l'adresse reste a copier */ }
+    b.textContent = copie ? 'Lien copié' : 'À copier dans la barre d\'adresse';
+    setTimeout(() => { b.textContent = 'Copier le lien'; }, 2500);
+  };
+
   const choisir = (i) => {
     choisi = i;
     memoire.suivi = i >= 0 ? ids[i] : null;
+    annoncer();
     memoire.camera = i >= 0;
     ficheAffichee = null;
     remplirFiche();
@@ -2489,6 +2519,7 @@ export default function (component) {
     }
     memoire.recherche = cleDe(propre) ? propre : null;
     champ.value = memoire.recherche || '';
+    annoncer();
     fermerListe();
     majMarques();
     majCouches();
@@ -2539,6 +2570,8 @@ export default function (component) {
     [champ, 'keydown', toucheRecherche], [propositions, 'click', toucheListe],
     [propositions, 'pointerdown', (e) => e.preventDefault()],
     [blocTrouve.querySelector('.t-effacer'), 'click', effacerRecherche],
+    [blocTrouve.querySelector('.t-lien'), 'click', copierLien],
+    [fiche.querySelector('.f-lien'), 'click', copierLien],
   ];
   ecouteursRecherche.forEach(([el, type, f]) => el.addEventListener(type, f));
   // Une recherche lancee depuis la palette (Ctrl K) : voir hall.py.
@@ -2957,7 +2990,9 @@ export default function (component) {
     memoire.regard = regard;
   };
   instances.set(parentElement, nettoyer);
+  if (lien && lien.cherche && choisi < 0) { interrompre(); rechercher(lien.cherche); }
   rechercheDemandee();
+  annoncer();
   return nettoyer;
 }
 """

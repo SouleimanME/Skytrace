@@ -78,6 +78,7 @@ for _key in (
 import ciel  # noqa: E402
 import couches  # noqa: E402
 import hall  # noqa: E402
+import liens  # noqa: E402
 import memoire  # noqa: E402
 import pays  # noqa: E402
 import recherche  # noqa: E402
@@ -228,6 +229,7 @@ export default function (component) {
 
 sonde_theme = st.components.v2.component("sonde_theme", js=SONDE_THEME_JS)
 hall_navigation = st.components.v2.component("hall_navigation", js=hall.NAVIGATION_JS)
+lien_partageable = st.components.v2.component("lien_partageable", js=liens.JS)
 ciel_rejoue = st.components.v2.component("ciel_rejoue", html=ciel.HTML, css=ciel.CSS, js=ciel.JS)
 
 
@@ -1027,6 +1029,10 @@ a.depart:focus-visible{ outline:2px solid var(--board-hot); outline-offset:-2px;
     background:var(--board); box-shadow:-14px 0 14px var(--board); }
   .dock a.dock-chercher:hover{ background:var(--board-cell); }
 }
+/* Sur un ecran de 1280, tout tient en serrant un peu les liens. */
+@media (min-width: 1200px) and (max-width: 1330px){
+  .dock a{ padding-left:9px; padding-right:9px; }
+}
 /* Sur telephone : pas de clavier, donc pas de raccourci ; et la place va aux
    rubriques plutot qu'au nom du site. */
 @media (max-width: 640px){
@@ -1084,7 +1090,7 @@ a.depart:focus-visible{ outline:2px solid var(--board-hot); outline-offset:-2px;
   flex-wrap:wrap; overflow:visible; -webkit-mask-image:none; mask-image:none; }
 
 /* Un saut vers les onglets ou le titre s'arrete sous l'en-tete fixe. */
-[data-testid="stTabs"], .st-key-ciel{ scroll-margin-top:84px; }
+[data-testid="stTabs"], .st-key-ciel, .st-key-fiche_globe{ scroll-margin-top:84px; }
 /* Le bandeau ne doit jamais masquer le bas de la page. */
 .block-container{ padding-bottom:calc(var(--s-7) + 56px); }
 
@@ -1142,7 +1148,7 @@ def inject_theme() -> None:
     # theme que le serveur croit actif : la page bascule a l'instant meme ou
     # le lecteur change de theme, et jamais a moitie.
     nuit = _variables_css(TOKENS_NUIT, 'html[data-skytrace="dark"]')
-    cache = ".st-key-sonde_theme,.st-key-hall_navigation{display:none}"
+    cache = ".st-key-sonde_theme,.st-key-hall_navigation,.st-key-lien_partageable{display:none}"
     st.markdown(f"<style>{THEME_CSS}{nuit}{cache}</style>", unsafe_allow_html=True)
 
 
@@ -2066,6 +2072,37 @@ def render_recherche_compagnie(positions: pd.DataFrame) -> None:
         filters["airline_name"] = valeur
 
 
+#: Comment chaque dimension filtree se dit en francais, a l'ecran et dans un lien.
+LIBELLES_FILTRES = {
+    "origin_country": pays.en_francais,
+    "flight_phase": phase_label,
+    "manufacturer_group": phase_label,
+}
+
+
+def _filtres_du_lien(filters: dict, choix: dict[str, list[str]], positions) -> None:
+    """Pose, une seule fois, les filtres que l'adresse d'arrivee demandait.
+
+    Seule une valeur que la page propose elle-meme est retenue : un lien ne
+    peut pas faire afficher un texte de son cru dans un filtre.
+    """
+    lien = st.session_state.get("lien") or {}
+    if st.session_state.get("lien_filtres_poses") or not lien:
+        return
+    st.session_state["lien_filtres_poses"] = True
+    for cle, dimension in liens.FILTRES.items():
+        if cle not in lien:
+            continue
+        if dimension == "airline_name":
+            # Une compagnie connue peut n'avoir aucun avion a cette heure.
+            options = [*recherche.noms_presents(positions), *_noms_de_compagnies().values()]
+        else:
+            options = choix[dimension]
+        trouve = liens.retrouver(lien[cle], options, LIBELLES_FILTRES.get(dimension, str))
+        if trouve is not None:
+            filters[dimension] = trouve
+
+
 def render_filters(positions: pd.DataFrame) -> None:
     """Filtres du dernier releve, poses au-dessus de la carte qu'ils restreignent.
 
@@ -2081,6 +2118,7 @@ def render_filters(positions: pd.DataFrame) -> None:
     """
     filters = active_filters()
     choix = _options_de_filtre()
+    _filtres_du_lien(filters, choix, positions)
 
     def lire(dimension: str) -> None:
         valeur = st.session_state.get(f"filter_{dimension}")
@@ -5656,6 +5694,23 @@ def avion_du_globe(icao24: str) -> dict | None:
     }
 
 
+def render_avion_pose(icao24: str) -> None:
+    """L'avion d'un lien partage, qui n'est plus en vol : son dernier releve."""
+    avion = avion_du_globe(icao24)
+    if avion is None:
+        st.info("L'avion de ce lien n'a été vu par aucun relevé de ces derniers jours.")
+        return
+    with st.container(key="fiche_globe"):
+        st.info(
+            "L'avion de ce lien n'est pas en vol au dernier relevé. Voici sa dernière "
+            f"position connue, le {moment_lisible(avion['snapshot_at'])}."
+        )
+        render_aircraft_card(avion, None, False, cle="globe")
+        if st.button("Fermer la fiche", type="tertiary", key="fiche_pose_fermer"):
+            st.session_state["ciel_suivi"] = None
+            st.rerun(scope="fragment")
+
+
 def render_ciel(en_vol: int, last_seen) -> None:
     """Le globe, avec ce que le visiteur lui a demande dans cette session :
     le timelapse des 24 heures, la fiche de l'avion qu'il suit."""
@@ -5672,6 +5727,13 @@ def render_ciel(en_vol: int, last_seen) -> None:
     fiche = None
     complete = None
     suivi = ciel.icao_valide(st.session_state.get("ciel_suivi"))
+    positions = load(ciel.REQUETE)
+    lien = st.session_state.get("lien") or {}
+    # Un lien survit au vol qu'il montrait : l'avion a pu se poser depuis.
+    pose = None
+    if suivi and suivi == lien.get("avion") and suivi not in set(positions["aircraft_icao24"]):
+        pose, suivi = suivi, None
+    st.session_state["lien_avion_pose"] = pose is not None
     if suivi:
         try:
             details = load(ciel.REQUETE_FICHE, (suivi, suivi))
@@ -5691,7 +5753,6 @@ def render_ciel(en_vol: int, last_seen) -> None:
         except Exception:  # noqa: BLE001 - idem
             logger.exception("Fiche complete du globe indisponible")
     heures = load(ciel.REQUETE_TEMPS_DISPO)
-    positions = load(ciel.REQUETE)
     indices = _couche(couches.REQUETE_CARBONE, couches.indices_carbone)
     ciel_rejoue(
         key="ciel",
@@ -5707,11 +5768,14 @@ def render_ciel(en_vol: int, last_seen) -> None:
             aeroports=_couche(couches.REQUETE_AEROPORTS, couches.charge_aeroports),
             routes=_couche(couches.REQUETE_ROUTES, couches.charge_routes),
             surligne=st.session_state.get("ciel_surligne"),
+            lien={cle: lien[cle] for cle in ("avion", "cherche") if cle in lien} or None,
         ),
         on_temps_change=_ciel_demande_temps,
         on_suivi_change=_ciel_demande_suivi,
         on_surligne_efface_change=_ciel_efface_surligne,
     )
+    if pose is not None:
+        render_avion_pose(pose)
     if complete is not None:
         avion, trajet, coherent, depart, contredit = complete
         with st.container(key="fiche_globe"):
@@ -5890,6 +5954,8 @@ def _render_body() -> None:
     # qui echoue ne doit plus emporter la page entiere.
     with radar:
         section("Radar", render_radar)
+    # Apres le radar, qui vient de poser les filtres.
+    _tenir_le_lien()
 
     with journal:
         section("Journal du ciel", render_journal)
@@ -6174,7 +6240,38 @@ def veiller_les_donnees() -> None:
             st.rerun()
 
 
+def _ouvrir_le_lien() -> None:
+    """Lit l'adresse, une seule fois par visite (voir `liens`)."""
+    if "lien" in st.session_state:
+        return
+    lien = liens.lire(st.query_params)
+    st.session_state["lien"] = lien
+    if "avion" in lien:
+        st.session_state["ciel_suivi"] = lien["avion"]
+
+
+def _tenir_le_lien() -> None:
+    """L'adresse suit ce que la page montre : elle se copie et se partage."""
+    lien = st.session_state.get("lien") or {}
+    onglet = liens.retrouver(lien.get("onglet"), hall.ONGLETS)
+    if onglet is None and any(cle in lien for cle in liens.FILTRES):
+        onglet = hall.ONGLETS[0]  # les filtres se voient sur la carte
+    suivi = st.session_state.get("ciel_suivi")
+    lien_partageable(
+        key="lien_partageable",
+        data={
+            "onglet": onglet,
+            "premier": hall.ONGLETS[0],
+            "filtres": liens.decrire(active_filters(), LIBELLES_FILTRES),
+            # Un avion pose n'est pas sur le globe, qui ne peut pas l'annoncer.
+            "avion": suivi if suivi and suivi == lien.get("avion") else None,
+            "pose": bool(st.session_state.get("lien_avion_pose")),
+        },
+    )
+
+
 def page_radar() -> None:
+    _ouvrir_le_lien()
     # Le script du tableau des departs et du bandeau ; sans rendu propre.
     hall_navigation(key="hall_navigation")
     # Les filtres sont DANS le fragment, au-dessus de la carte : en changer

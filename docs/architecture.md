@@ -301,3 +301,60 @@ réécriture :
 Les modèles SQL, les tests et le modèle dimensionnel sont inchangés. C'est
 précisément l'intérêt de faire porter la logique métier par dbt plutôt que
 par du code d'orchestration.
+
+## Annexe : modèle de données
+
+Modèle en étoile classique, avec deux tables de faits à des grains
+différents et deux dimensions conformes.
+
+| Table | Grain | Type |
+|---|---|---|
+| `fct_aircraft_positions` | 1 aéronef × 1 instant | Fait - **incrémental** |
+| `fct_traffic_hourly` | 1 heure × 1 pays | Fait agrégé |
+| `fct_airport_activity` | 1 aéroport × 1 heure | Fait agrégé |
+| `fct_airport_daily_deviation` | 1 aéroport × 1 jour | Écart à la normale |
+| `fct_flights` | 1 vol d'un appareil | Fait reconstitué - **incrémental** |
+| `fct_ecarts_meteo` | 1 aéroport × 1 jour inhabituel | Écart et météo sur place |
+| `fct_efficacite_compagnies` | 1 compagnie × 1 catégorie d'avion | Indice carbone estimé |
+| `dim_aircraft` | 1 appareil (adresse OACI 24 bits) | Dimension |
+| `dim_airport` | 1 aérodrome | Dimension conforme |
+
+**Points d'ingénierie notables :**
+
+- `fct_aircraft_positions` est **incrémental** avec la stratégie
+  `delete+insert` : chaque exécution ne traite que les snapshots nouveaux,
+  et rejouer un snapshot remplace ses lignes au lieu de les dupliquer.
+- La jointure avion <-> aéroport utilise un **blocking spatial** : une grille
+  de 1° réduit le produit cartésien avant le calcul de haversine, qui ne
+  s'applique qu'aux couples survivants et à leurs 8 cellules voisines.
+- `distinct_aircraft` est documenté comme **mesure non additive** - sommer
+  24 heures ne donne pas le total journalier.
+
+## Annexe : structure du dépôt
+
+```
+src/skytrace/         Bibliothèque : config, client API, ingestion, entrepôt
+    config.py           Configuration 12-factor, barème de crédits
+    opensky/            OAuth2, client résilient, schéma Arrow
+    ingestion/          Écriture Parquet partitionné (couche bronze)
+    warehouse/          Accès DuckDB
+    agent/              Copilote Claude, bac à sable SQL, MCP, évaluations, journal
+dbt/skytrace/         Transformations SQL, tests, macros
+    models/staging/       Nettoyage et typage
+    models/intermediate/  Dédoublonnage, jointure spatiale
+    models/marts/         Modèle en étoile
+    seeds/                Référentiels tenus à la main (types d'avions, noms corrigés)
+    tests/                Tests singuliers + test générique maison
+orchestration/        Assets, contrôles, jobs et plannings Dagster
+dashboard/            Application Streamlit
+    ciel.py             Le globe du premier écran
+    copilote.py         Pages Copilote IA et Architecture, briefing
+    donnees.py          Page Données ouvertes
+    liens.py            Liens partageables
+evals/                Jeu d'évaluation du copilote
+scripts/              Génération de données synthétiques (démo, CI)
+tests/                Tests unitaires Python (réseau simulé)
+docs/                 Architecture, ADR, analyses et guides
+requirements.txt      Dépendances lues par Streamlit Community Cloud
+.github/workflows/    ci.yml (tests) + collect.yml (collecte planifiée)
+```

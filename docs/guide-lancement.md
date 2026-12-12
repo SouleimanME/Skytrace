@@ -22,6 +22,21 @@ A partir de la, la commande `skytrace` est disponible tant que
 l'environnement est active (`.venv\Scripts\activate` a chaque nouveau
 terminal).
 
+### Compte OpenSky (facultatif)
+
+Sans rien regler, le pipeline tourne en anonyme : 400 credits par jour, zone
+France. Pour aller plus loin, copier la configuration d'exemple :
+
+```bash
+copy .env.example .env
+```
+
+puis creer un compte sur [opensky-network.org](https://opensky-network.org),
+generer un client API depuis la page *Account*, et renseigner
+`OPENSKY_CLIENT_ID` et `OPENSKY_CLIENT_SECRET` dans `.env`. OpenSky n'accepte
+plus que ce mode (OAuth2 `client_credentials`) depuis mars 2025 ; le jeton est
+renouvele tout seul.
+
 ## 2. Remplir la base (premier run)
 
 Le tableau de bord et l'analyse lisent l'entrepot DuckDB. Il faut donc au

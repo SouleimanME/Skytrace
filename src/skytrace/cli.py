@@ -33,7 +33,7 @@ import os
 import subprocess
 import sys
 
-from skytrace.config import PROJECT_ROOT, get_settings
+from skytrace.config import PROJECT_ROOT, Settings, get_settings
 from skytrace.logging_conf import configure_logging, get_logger
 
 logger = get_logger(__name__)
@@ -484,6 +484,28 @@ def cmd_model(args: argparse.Namespace) -> int:
     return 0
 
 
+def _arguments_dbt(demandes: list[str], settings: Settings) -> list[str]:
+    """Complete les arguments de dbt, sans jamais remplacer ceux de l'appelant.
+
+    dbt retient la DERNIERE occurrence d'une option repetee. Le projet du depot
+    etait ajoute d'office apres les arguments demandes : le test de migration
+    de la CI, qui vise les modeles du commit precedent, construisait donc son
+    entrepot « ancien » avec les modeles du jour, et ne verifiait rien.
+    """
+    projet = str(settings.dbt_project_dir)
+    complets = list(demandes)
+    for noms, valeur in (
+        (("--project-dir",), projet),
+        (("--profiles-dir",), projet),
+        # Cible r2 quand le lac est sur R2, dev sinon.
+        (("--target", "-t"), settings.dbt_target),
+    ):
+        donnee = any(a == nom or a.startswith(nom + "=") for a in demandes for nom in noms)
+        if not donnee:
+            complets += [noms[0], valeur]
+    return complets
+
+
 def cmd_dbt(args: argparse.Namespace) -> int:
     """Passe-plat vers dbt, avec l'environnement correctement prepare.
 
@@ -495,20 +517,7 @@ def cmd_dbt(args: argparse.Namespace) -> int:
     settings.ensure_directories()
 
     env = {**os.environ, **settings.dbt_env()}
-    command = [
-        sys.executable,
-        "-m",
-        "dbt.cli.main",
-        *args.dbt_args,
-        "--project-dir",
-        str(settings.dbt_project_dir),
-        "--profiles-dir",
-        str(settings.dbt_project_dir),
-    ]
-    # Cible r2 quand le lac est sur R2, dev sinon. On ne l'ajoute que si
-    # l'appelant ne l'a pas deja precisee.
-    if "--target" not in args.dbt_args and "-t" not in args.dbt_args:
-        command += ["--target", settings.dbt_target]
+    command = [sys.executable, "-m", "dbt.cli.main", *_arguments_dbt(args.dbt_args, settings)]
 
     logger.info("dbt %s (cible %s)", " ".join(args.dbt_args), settings.dbt_target)
     return subprocess.run(command, env=env, cwd=str(settings.dbt_project_dir)).returncode

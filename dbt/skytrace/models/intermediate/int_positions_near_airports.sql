@@ -97,7 +97,7 @@ candidates as (
 
 airports as (
 
-    select * from {{ ref('dim_airport') }}
+    select * from {{ ref('dim_airport') }} where est_en_service
 
 ),
 

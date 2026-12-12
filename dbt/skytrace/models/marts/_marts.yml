@@ -360,8 +360,15 @@ models:
   - name: dim_airport
     description: >
       Dimension conforme des aerodromes, partagee par tous les faits
-      geographiques.
+      geographiques. Un aerodrome ferme ou retire du referentiel y reste,
+      marque hors service : des positions et des vols passes le designent.
     columns:
+      - name: est_en_service
+        description: >
+          Faux quand le referentiel du jour ne donne plus cet aerodrome. Aucune
+          position nouvelle ne s'y rattache.
+        data_tests:
+          - not_null
       - name: airport_id
         data_tests:
           - not_null

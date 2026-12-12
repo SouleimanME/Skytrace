@@ -44,7 +44,10 @@ jobs:
           cache: pip
 
       - name: Installation
-        run: pip install -e ".[transform,agent,dev]"
+        # `dashboard` : les tests importent les modules de la page, qui importent
+        # Streamlit. Sans lui la CI echouait sur un test qui passait partout
+        # ailleurs.
+        run: pip install -e ".[transform,agent,dashboard,dev]"
 
       - name: Lint (ruff)
         run: ruff check .
@@ -196,6 +199,14 @@ jobs:
             echo "::error::Des modeles ont ete ignores apres migration : l'entrepot resterait en retard sur le code."
             exit 1
           fi
+
+      - name: Aeroport ferme dans le referentiel
+        # OurAirports ferme des terrains de temps en temps. Le 12 decembre
+        # 2026, des positions restaient rattachees a l'un d'eux alors qu'il
+        # etait sorti de la dimension : la collecte s'arretait a chaque heure.
+        run: |
+          python scripts/fermer_un_aeroport.py
+          skytrace dbt build
 
       - name: Inventaire de l'entrepot
         run: skytrace info

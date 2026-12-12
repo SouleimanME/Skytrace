@@ -156,6 +156,7 @@ candidats as (
     from sondes
     inner join {{ ref('dim_airport') }} as aeroport
         on aeroport.grid_cell = sondes.cellule_sondee
+       and aeroport.est_en_service
 
 ),
 

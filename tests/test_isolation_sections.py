@@ -17,20 +17,16 @@ import sys
 import types
 from pathlib import Path
 
+import duckdb
 import pytest
 
-APP = Path(__file__).resolve().parents[1] / "dashboard" / "app.py"
+from socle import cadre
+from vues import accueil
 
 
-def charger_section():
-    """Extrait `section()` de l'application, sans executer Streamlit.
-
-    Importer `dashboard/app.py` lancerait tout le tableau de bord. On isole
-    la fonction par analyse syntaxique et on lui fournit un faux `st`.
-    """
-    arbre = ast.parse(APP.read_text(encoding="utf-8"))
-    noeud = next(n for n in arbre.body if isinstance(n, ast.FunctionDef) and n.name == "section")
-
+@pytest.fixture
+def barriere(monkeypatch):
+    """`section()` avec un faux `st` et un faux journal, qui notent les appels."""
     appels = []
 
     class FauxStreamlit:
@@ -46,29 +42,17 @@ def charger_section():
         def exception(exc):
             appels.append(("exception", repr(exc)))
 
-        @staticmethod
-        def expander(*_a, **_k):
-            class Contexte:
-                def __enter__(self):
-                    return self
-
-                def __exit__(self, *_):
-                    return False
-
-            return Contexte()
-
-    faux_duckdb = types.SimpleNamespace(IOException=type("IOException", (Exception,), {}))
     faux_journal = types.SimpleNamespace(
         exception=lambda msg, *args: appels.append(("journal", msg % args))
     )
-    espace = {"st": FauxStreamlit, "duckdb": faux_duckdb, "logger": faux_journal}
-    exec(compile(ast.Module(body=[noeud], type_ignores=[]), "<section>", "exec"), espace)
-    return espace["section"], appels, faux_duckdb
+    monkeypatch.setattr(cadre, "st", FauxStreamlit)
+    monkeypatch.setattr(cadre, "logger", faux_journal)
+    return cadre.section, appels
 
 
 class TestIsolation:
-    def test_une_section_saine_rend_vrai(self):
-        section, appels, _ = charger_section()
+    def test_une_section_saine_rend_vrai(self, barriere):
+        section, appels = barriere
         temoin = []
         assert section("Radar", temoin.append, "ok") is True
         assert temoin == ["ok"]
@@ -85,9 +69,9 @@ class TestIsolation:
             AttributeError("'NoneType' object has no attribute 'x'"),
         ],
     )
-    def test_toute_exception_reste_contenue(self, panne):
+    def test_toute_exception_reste_contenue(self, barriere, panne):
         """Y compris celles qu'on n'a pas prevues : c'est tout l'interet."""
-        section, appels, _ = charger_section()
+        section, appels = barriere
 
         def casse():
             raise panne
@@ -96,9 +80,9 @@ class TestIsolation:
         assert any(genre == "warning" for genre, _ in appels)
         assert any("Ponctualité" in msg for genre, msg in appels if genre == "warning")
 
-    def test_la_trace_va_au_journal_jamais_a_l_ecran(self):
+    def test_la_trace_va_au_journal_jamais_a_l_ecran(self, barriere):
         """Une trace publique donnerait chemins, versions et requetes a qui sonde la demo."""
-        section, appels, _ = charger_section()
+        section, appels = barriere
 
         def casse():
             raise KeyError("colonne_absente")
@@ -109,9 +93,9 @@ class TestIsolation:
         assert "exception" not in genres, "st.exception afficherait la trace au visiteur"
         assert "journal" in genres, "la trace doit rester consultable cote serveur"
 
-    def test_une_panne_n_empeche_pas_la_suivante(self):
+    def test_une_panne_n_empeche_pas_la_suivante(self, barriere):
         """LE test qui compte : la contagion est le vrai danger."""
-        section, _, _ = charger_section()
+        section, _ = barriere
         rendus = []
 
         def casse():
@@ -122,12 +106,12 @@ class TestIsolation:
 
         assert rendus == ["rendue"], "une section saine doit rendre apres une section en panne"
 
-    def test_l_entrepot_verrouille_est_une_attente_pas_une_panne(self):
+    def test_l_entrepot_verrouille_est_une_attente_pas_une_panne(self, barriere):
         """Une reecriture concurrente ne merite pas un message d'erreur."""
-        section, appels, faux_duckdb = charger_section()
+        section, appels = barriere
 
         def verrouille():
-            raise faux_duckdb.IOException("lock")
+            raise duckdb.IOException("lock")
 
         assert section("Radar", verrouille) is False
         assert appels[0][0] == "info", "un verrou doit informer, pas alarmer"
@@ -135,8 +119,7 @@ class TestIsolation:
 
 def test_toutes_les_sections_du_corps_passent_par_la_barriere():
     """Aucune section ne doit etre appelee en direct : une seule suffit a tout casser."""
-    source = APP.read_text(encoding="utf-8")
-    arbre = ast.parse(source)
+    arbre = ast.parse(Path(accueil.__file__).read_text(encoding="utf-8"))
     corps = next(
         n for n in arbre.body if isinstance(n, ast.FunctionDef) and n.name == "_render_body"
     )

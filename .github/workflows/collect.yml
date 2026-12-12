@@ -151,7 +151,7 @@ jobs:
         # et redepenser des credits pour obtenir le meme echec.
         #
         # `skytrace pipeline` distingue donc les deux par son code de sortie
-        # (constantes CODE_* dans src/skytrace/cli.py, et ce que le melange a
+        # (constantes de src/skytrace/commandes/codes.py, et ce que le melange a
         # coute dans tests/test_codes_de_sortie.py).
         run: |
           for tentative in 1 2 3; do

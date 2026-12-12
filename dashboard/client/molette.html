@@ -1,0 +1,11 @@
+<script>
+(() => {
+  if (window.__skytraceMolette) return;
+  window.__skytraceMolette = true;
+  window.addEventListener("wheel", (e) => {
+    if (e.ctrlKey || e.metaKey) return;
+    const carte = e.target.closest && e.target.closest('[data-testid="stDeckGlJsonChart"]');
+    if (carte) e.stopPropagation();
+  }, { capture: true });
+})();
+</script>

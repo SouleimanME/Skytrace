@@ -61,7 +61,7 @@ ECHECS_MAX = 10
 ERREURS_MAX = 5
 MESSAGE_MAX = 200
 
-#: Codes de sortie de `skytrace pipeline` (voir CODE_* dans cli.py).
+#: Codes de sortie de `skytrace pipeline` (voir `commandes/codes.py`).
 ISSUES = {0: "réussi", 1: "échec passager", 2: "quota épuisé", 3: "verdict de qualité"}
 
 _DEPOT = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")

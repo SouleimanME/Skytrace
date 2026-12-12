@@ -147,8 +147,8 @@ class TestReleve:
 
 
 def test_pipeline_ne_l_appelle_pas_si_desactive(settings, monkeypatch):
-    from skytrace import cli
+    from skytrace.commandes import pipeline
 
     assert not settings.adsblol_enabled, "la suite de tests coupe adsb.lol"
     monkeypatch.setattr(adsblol, "ingest_adsblol", lambda *_a, **_k: pytest.fail("appel réseau"))
-    cli._maybe_ingest_adsblol(settings)
+    pipeline._maybe_ingest_adsblol(settings)

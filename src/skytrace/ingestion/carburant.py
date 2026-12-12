@@ -105,8 +105,10 @@ def _cellules(contenu: bytes, feuille: str) -> list[dict[str, str | None]]:
             raise ValueError(f"classeur EMEP/EEA : feuille {feuille!r} introuvable")
         partages: list[str] = []
         if "xl/sharedStrings.xml" in noms:
-            for si in ET.fromstring(archive.read("xl/sharedStrings.xml")).iter(f"{_NS}si"):  # noqa: S314
-                partages.append("".join(t.text or "" for t in si.iter(f"{_NS}t")))
+            chaines = ET.fromstring(archive.read("xl/sharedStrings.xml"))  # noqa: S314
+            partages = [
+                "".join(t.text or "" for t in si.iter(f"{_NS}t")) for si in chaines.iter(f"{_NS}si")
+            ]
         racine = ET.fromstring(archive.read(chemins[feuille]))  # noqa: S314
 
     lignes = []

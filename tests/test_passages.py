@@ -10,8 +10,9 @@ import duckdb
 import httpx
 import pytest
 
-from skytrace import cli, passages
+from skytrace import passages
 from skytrace.agent.quota import DailySpend
+from skytrace.commandes import pipeline
 from skytrace.opensky.client import OpenSkyClient
 
 DEBUT = datetime(2026, 12, 6, 14, 5, tzinfo=UTC)
@@ -179,7 +180,7 @@ class TestArchive:
 
 class TestPipeline:
     def _preparer(self, settings, monkeypatch, tmp_path, *, code_dbt=0, exception=None):
-        monkeypatch.setattr(cli, "get_settings", lambda: settings)
+        monkeypatch.setattr(pipeline, "get_settings", lambda: settings)
         monkeypatch.setattr(
             type(settings), "dbt_project_dir", property(lambda _s: tmp_path / "dbt")
         )
@@ -199,17 +200,17 @@ class TestPipeline:
             )
             return code_dbt
 
-        monkeypatch.setattr(cli, "cmd_ingest_states", ingestion)
-        monkeypatch.setattr(cli, "cmd_dbt", dbt)
+        monkeypatch.setattr(pipeline, "cmd_ingest_states", ingestion)
+        monkeypatch.setattr(pipeline, "cmd_dbt", dbt)
         for nom in ("_maybe_refresh_air_quality", "_maybe_refresh_fleet", "_maybe_refresh_weather"):
-            monkeypatch.setattr(cli, nom, lambda _s: None)
+            monkeypatch.setattr(pipeline, nom, lambda _s: None)
         monkeypatch.setattr("skytrace.storage.object_age_seconds", lambda *_a, **_k: 0)
         monkeypatch.setattr("skytrace.storage.prune_old_states", lambda *_a, **_k: None)
         monkeypatch.setattr("skytrace.warehouse.tranches.faits_absents", lambda _s: False)
 
     def test_reussite_consignee(self, settings, monkeypatch, tmp_path):
         self._preparer(settings, monkeypatch, tmp_path)
-        assert cli.cmd_pipeline(argparse.Namespace(with_reference=False)) == 0
+        assert pipeline.cmd_pipeline(argparse.Namespace(with_reference=False)) == 0
         (doc,) = passages.lire(settings)
         assert doc["issue"] == "réussi" and doc["avions"] == 42
         assert doc["dbt"]["tests_ok"] == 1
@@ -217,14 +218,14 @@ class TestPipeline:
 
     def test_verdict_consigne_avec_son_code(self, settings, monkeypatch, tmp_path):
         self._preparer(settings, monkeypatch, tmp_path, code_dbt=1)
-        assert cli.cmd_pipeline(argparse.Namespace(with_reference=False)) == 3
+        assert pipeline.cmd_pipeline(argparse.Namespace(with_reference=False)) == 3
         (doc,) = passages.lire(settings)
         assert doc["issue"] == "verdict de qualité" and doc["dbt"]["tests_fautifs"] == ["t"]
 
     def test_exception_consignee_puis_relevee(self, settings, monkeypatch, tmp_path):
         self._preparer(settings, monkeypatch, tmp_path, exception=ConnectionError("r2"))
         with pytest.raises(ConnectionError):
-            cli.cmd_pipeline(argparse.Namespace(with_reference=False))
+            pipeline.cmd_pipeline(argparse.Namespace(with_reference=False))
         (doc,) = passages.lire(settings)
         assert doc["exception"] == "ConnectionError" and doc["releve"] == "absent"
 
@@ -235,7 +236,7 @@ class TestPipeline:
             raise OSError("lac injoignable")
 
         monkeypatch.setattr(passages, "consigner", panne)
-        assert cli.cmd_pipeline(argparse.Namespace(with_reference=False)) == 0
+        assert pipeline.cmd_pipeline(argparse.Namespace(with_reference=False)) == 0
 
 
 def test_solde_opensky_lu_dans_l_en_tete(settings):

@@ -2,16 +2,11 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pandas as pd
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
-
-import ciel  # noqa: E402
-import gabarits  # noqa: E402
+import ciel
+import gabarits
 
 
 def test_les_tailles_sont_vraisemblables():

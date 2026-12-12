@@ -1,0 +1,92 @@
+<svg class="arch" viewBox="0 0 1100 440" xmlns="http://www.w3.org/2000/svg" role="img"
+     aria-label="Architecture de SkyTrace, des sources de données aux usages">
+  <defs>
+    <marker id="fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+            orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker>
+    <marker id="fl-ia" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+            orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--ai)"/></marker>
+  </defs>
+  <style>
+    .b{fill:var(--raised);stroke:var(--ink);stroke-width:1}
+    .ia{fill:var(--raised);stroke:var(--ai);stroke-width:1.6}
+    .t{font:600 14px Archivo,sans-serif;fill:var(--ink)}
+    .t-ia{font:600 14px Archivo,sans-serif;fill:var(--ai)}
+    .s{font:400 12px Archivo,sans-serif;font-stretch:85%;fill:var(--muted)}
+    .k{font:600 13px Archivo,sans-serif;font-stretch:112%;fill:var(--ink)}
+    .rule{stroke:var(--ink);stroke-width:1}
+    .l{stroke:var(--muted);stroke-width:1.2;fill:none;marker-end:url(#fl)}
+    .l-ia{stroke:var(--ai);stroke-width:1.4;fill:none;marker-end:url(#fl-ia)}
+  </style>
+  <text class="k" x="20" y="22">Sources</text>
+  <text class="k" x="250" y="22">Collecte et lac</text>
+  <text class="k" x="500" y="22">Transformation</text>
+  <text class="k" x="760" y="22">Usages</text>
+  <line class="rule" x1="20" y1="32" x2="210" y2="32"/>
+  <line class="rule" x1="250" y1="32" x2="460" y2="32"/>
+  <line class="rule" x1="500" y1="32" x2="720" y2="32"/>
+  <line class="rule" x1="760" y1="32" x2="1080" y2="32"/>
+
+  <rect class="b" x="20" y="48" width="190" height="52" rx="2"/>
+  <text class="t" x="34" y="70">OpenSky Network</text><text class="s" x="34" y="88">positions ADS-B, OAuth2</text>
+  <rect class="b" x="20" y="110" width="190" height="52" rx="2"/>
+  <text class="t" x="34" y="132">OurAirports</text><text class="s" x="34" y="150">48 000 aérodromes</text>
+  <rect class="b" x="20" y="172" width="190" height="52" rx="2"/>
+  <text class="t" x="34" y="194">Open-Météo</text><text class="s" x="34" y="212">qualité de l'air</text>
+  <rect class="b" x="20" y="234" width="190" height="52" rx="2"/>
+  <text class="t" x="34" y="256">OpenFlights</text><text class="s" x="34" y="274">compagnies aériennes</text>
+
+  <rect class="b" x="250" y="78" width="210" height="76" rx="2"/>
+  <text class="t" x="264" y="104">Collecteur Python</text>
+  <text class="s" x="264" y="122">httpx, reprises, budget de quota</text>
+  <text class="s" x="264" y="138">GitHub Actions, chaque heure</text>
+  <rect class="b" x="250" y="178" width="210" height="76" rx="2"/>
+  <text class="t" x="264" y="204">Lac bronze</text>
+  <text class="s" x="264" y="222">Parquet zstd partitionné</text>
+  <text class="s" x="264" y="238">Cloudflare R2, immuable</text>
+
+  <rect class="b" x="500" y="48" width="220" height="238" rx="2"/>
+  <text class="t" x="514" y="74">dbt et DuckDB</text>
+  <text class="s" x="514" y="100">staging : typage, nettoyage</text>
+  <text class="s" x="514" y="118">intermediate : dédoublonnage,</text>
+  <text class="s" x="514" y="134">jointure spatiale</text>
+  <text class="s" x="514" y="152">marts : modèle en étoile</text>
+  <text class="s" x="514" y="182">table de faits incrémentale</text>
+  <text class="s" x="514" y="200">tests de qualité à chaque build</text>
+  <text class="s" x="514" y="218">classifieur scikit-learn</text>
+  <text class="s" x="514" y="236">Dagster en local</text>
+
+  <rect class="b" x="760" y="48" width="320" height="64" rx="2"/>
+  <text class="t" x="774" y="74">Tableau de bord Streamlit</text>
+  <text class="s" x="774" y="94">carte deck.gl, trafic, flotte, analyse</text>
+
+  <rect class="ia" x="760" y="130" width="320" height="96" rx="2"/>
+  <text class="t-ia" x="774" y="156">Copilote Claude</text>
+  <text class="s" x="774" y="176">boucle d'outils, SQL en lecture seule</text>
+  <text class="s" x="774" y="194">graphiques, démarche consultable</text>
+  <text class="s" x="774" y="212">quotas, jeu d'évaluation</text>
+
+  <rect class="ia" x="760" y="244" width="150" height="62" rx="2"/>
+  <text class="t-ia" x="774" y="270">Lecture du relevé</text>
+  <text class="s" x="774" y="290">sortie JSON structurée</text>
+  <rect class="ia" x="930" y="244" width="150" height="62" rx="2"/>
+  <text class="t-ia" x="944" y="270">Serveur MCP</text>
+  <text class="s" x="944" y="290">Claude Desktop et Code</text>
+
+  <path class="l" d="M210 74 C230 74 230 116 248 116"/>
+  <path class="l" d="M210 136 C230 136 230 120 248 120"/>
+  <path class="l" d="M210 198 C230 198 230 124 248 124"/>
+  <path class="l" d="M210 260 C230 260 230 128 248 128"/>
+  <path class="l" d="M355 154 L355 176"/>
+  <path class="l" d="M460 216 L498 188"/>
+  <path class="l" d="M720 80 L758 80"/>
+  <path class="l-ia" d="M720 178 L758 178"/>
+  <path class="l-ia" d="M720 248 C740 248 740 274 758 274"/>
+  <path class="l-ia" d="M720 278 H734 Q742 278 742 286 V318 Q742 326 750 326 H997 Q1005 326 1005 318 V308"/>
+
+  <line class="rule" x1="20" y1="350" x2="1080" y2="350"/>
+  <text class="k" x="20" y="376">Garanties communes</text>
+  <text class="s" x="20" y="400">Lecture seule de bout en bout. Aucun accès aux fichiers depuis l'agent. Requêtes
+  analysées par le parseur de DuckDB. Délais et plafonds de lignes.</text>
+  <text class="s" x="20" y="420">Cache de prompt, repli serveur en cas d'indisponibilité, coût affiché pour
+  chaque question, surveillance externe de la collecte.</text>
+</svg>

@@ -15,31 +15,30 @@ Streamlit est neutralise pour cette relance-la comme pour les autres.
 from __future__ import annotations
 
 import ast
+import contextlib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-APP = Path(__file__).resolve().parents[1] / "dashboard" / "app.py"
-ARBRE = ast.parse(APP.read_text(encoding="utf-8"))
+from socle import entrepot as module_entrepot
+from socle import theme
+from vues import accueil
 
-
-def _fonction(nom: str) -> ast.FunctionDef:
-    return next(n for n in ARBRE.body if isinstance(n, ast.FunctionDef) and n.name == nom)
+TABLEAU = Path(accueil.__file__).parents[1]
 
 
 def _fragments_relances_seuls() -> set[str]:
     """Fonctions enveloppees par `st.fragment(run_every=...)`, ou qu'elles soient."""
-    relancees = set()
-    for noeud in ast.walk(ARBRE):
-        if (
-            isinstance(noeud, ast.Call)
-            and isinstance(noeud.func, ast.Call)
-            and ast.unparse(noeud.func.func) == "st.fragment"
-            and any(mot.arg == "run_every" for mot in noeud.func.keywords)
-        ):
-            relancees.add(ast.unparse(noeud.args[0]))
-    return relancees
+    return {
+        ast.unparse(noeud.args[0])
+        for fichier in TABLEAU.rglob("*.py")
+        for noeud in ast.walk(ast.parse(fichier.read_text(encoding="utf-8")))
+        if isinstance(noeud, ast.Call)
+        and isinstance(noeud.func, ast.Call)
+        and ast.unparse(noeud.func.func) == "st.fragment"
+        and any(mot.arg == "run_every" for mot in noeud.func.keywords)
+    }
 
 
 def test_seule_la_veille_se_relance_toute_seule():
@@ -48,12 +47,7 @@ def test_seule_la_veille_se_relance_toute_seule():
 
 
 def test_le_grise_de_streamlit_est_neutralise():
-    css = next(
-        n.value.value
-        for n in ARBRE.body
-        if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "THEME_CSS"
-    )
-    assert '.stElementContainer[data-stale="true"]{ opacity:1 !important;' in css
+    assert '.stElementContainer[data-stale="true"]{ opacity:1 !important;' in theme.THEME_CSS
 
 
 class RelanceError(Exception):
@@ -61,7 +55,7 @@ class RelanceError(Exception):
 
 
 @pytest.fixture
-def veille():
+def veille(monkeypatch):
     """Execute `veiller_les_donnees` isolee : faux `st`, faux entrepot, faux direct."""
     etat = {"session": {}, "version": 1, "echec": None, "construits": [], "direct": None}
 
@@ -88,20 +82,18 @@ def veille():
             assert attente_s == 0, "la veille ne doit jamais attendre OpenSky"
             return etat["direct"]
 
-    espace = {
+    faux = {
         "st": FauxStreamlit,
         "assurer_entrepot": assurer_entrepot,
         "version_des_donnees": lambda: etat["version"],
-        "_gardien": lambda: SimpleNamespace(passer=lambda: None),
-        "REBUILD_INTERVAL_SECONDS": 600,
+        "gardien": lambda: SimpleNamespace(passer=lambda: None),
         "logger": FauxJournal,
         "live": SimpleNamespace(intervalle_s=lambda _settings: 90),
-        "SETTINGS": None,
-        "_lecteur_direct": FauxLecteur,
+        "lecteur_direct": FauxLecteur,
     }
-    module = ast.Module(body=[_fonction("veiller_les_donnees")], type_ignores=[])
-    exec(compile(module, str(APP), "exec"), espace)  # noqa: S102 - code du depot
-    etat["veiller"] = espace["veiller_les_donnees"]
+    for nom, valeur in faux.items():
+        monkeypatch.setattr(accueil, nom, valeur)
+    etat["veiller"] = accueil.veiller_les_donnees
     return etat
 
 
@@ -167,7 +159,7 @@ def test_carte_sur_le_releve_stocke_le_direct_est_ignore(veille):
 # assurer_entrepot : sur R2, on n'attend que s'il n'y a rien a montrer
 # ---------------------------------------------------------------------------
 @pytest.fixture
-def entrepot(tmp_path):
+def entrepot(tmp_path, monkeypatch):
     """Execute `assurer_entrepot` isolee : faux `st`, faux telechargeur."""
     fichier = tmp_path / "service.duckdb"
     etat = {"demandes": 0, "attentes": 0, "vidages": 0, "construits": [], "etat": "a_jour"}
@@ -180,8 +172,6 @@ def entrepot(tmp_path):
 
         @staticmethod
         def spinner(_texte):
-            import contextlib
-
             return contextlib.nullcontext()
 
     class FauxFond:
@@ -200,19 +190,16 @@ def entrepot(tmp_path):
 
     fond = FauxFond()
     caches: dict = {}
-    espace = {
+    faux = {
         "st": FauxStreamlit,
         "SETTINGS": SimpleNamespace(uses_r2=True, resolved_duckdb_path=fichier),
-        "REBUILD_INTERVAL_SECONDS": 600,
-        "_telechargement_de_fond": lambda: fond,
+        "telechargement_de_fond": lambda: fond,
         "_version_des_caches": lambda: caches,
         "ensure_warehouse_built": lambda creneau: etat["construits"].append(creneau),
     }
-    module = ast.Module(
-        body=[_fonction("version_des_donnees"), _fonction("assurer_entrepot")], type_ignores=[]
-    )
-    exec(compile(module, str(APP), "exec"), espace)  # noqa: S102 - code du depot
-    etat.update(assurer=espace["assurer_entrepot"], fichier=fichier)
+    for nom, valeur in faux.items():
+        monkeypatch.setattr(module_entrepot, nom, valeur)
+    etat.update(assurer=module_entrepot.assurer_entrepot, fichier=fichier)
     return etat
 
 

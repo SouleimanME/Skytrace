@@ -127,7 +127,7 @@ def test_commande_prevoir_lit_l_entrepot_et_archive(settings, monkeypatch, tmp_p
 
     import duckdb
 
-    from skytrace import cli
+    from skytrace.commandes import exploitation
 
     frame = releves()
     lignes = frame.loc[frame.index.repeat(2)].reset_index(drop=True)
@@ -145,9 +145,9 @@ def test_commande_prevoir_lit_l_entrepot_et_archive(settings, monkeypatch, tmp_p
             "from lignes, range(cast(case when flight_phase = 'sol' then 3 "
             "else round(en_vol / 100) end as bigint))"
         )
-    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(exploitation, "get_settings", lambda: settings)
 
-    assert cli.cmd_prevoir(argparse.Namespace()) == 0
+    assert exploitation.cmd_prevoir(argparse.Namespace()) == 0
     (doc,) = prevision.lire(settings, jours=400)
     # 100 fois moins d'avions qu'en vrai, et les avions au sol ne comptent pas.
     assert 50 < doc["derniere_valeur"] < 120

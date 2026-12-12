@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-RACINE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(RACINE / "dashboard"))
+import ciel
+import hall
+import pays
+import recherche
 
-import ciel  # noqa: E402
-import hall  # noqa: E402
-import pays  # noqa: E402
-import recherche  # noqa: E402
+RACINE = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture

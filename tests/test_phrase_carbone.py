@@ -7,33 +7,9 @@ jamais injecter de HTML venu des noms d'OpenFlights.
 
 from __future__ import annotations
 
-import ast
-import html
-from pathlib import Path
-
 import pandas as pd
 
-APP = Path(__file__).resolve().parents[1] / "dashboard" / "app.py"
-ARBRE = ast.parse(APP.read_text(encoding="utf-8"))
-
-
-def _phrase_carbone():
-    noeuds = [
-        n
-        for n in ARBRE.body
-        if (isinstance(n, ast.FunctionDef) and n.name in {"phrase_carbone", "extremes_carbone"})
-        or (
-            isinstance(n, ast.Assign)
-            and any(getattr(c, "id", None) == "CATEGORIES_CARBONE" for c in n.targets)
-        )
-    ]
-    espace = {"pd": pd, "html": html}
-    module = ast.Module(body=noeuds, type_ignores=[])
-    exec(compile(module, str(APP), "exec"), espace)  # noqa: S102 - code du depot
-    return espace["phrase_carbone"]
-
-
-phrase_carbone = _phrase_carbone()
+from vues.carbone import phrase_carbone
 
 
 def _indice(*lignes):

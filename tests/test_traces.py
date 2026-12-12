@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import ast
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import httpx
 import pandas as pd
 import pytest
 
 from skytrace import routes, traces
+from vues import parcours
 
 T0 = 1_797_000_000.0  # 10 déc. 2026, 18 h 40 UTC
 
@@ -189,44 +188,7 @@ def test_la_pause_demandee_est_lue_sans_lever(entete, attendu):
     assert traces._attente(entete) == attendu
 
 
-# -- Ce que la fiche en écrit (fonctions de dashboard/app.py) -----------------
-APP = Path(__file__).resolve().parents[1] / "dashboard" / "app.py"
-ARBRE = ast.parse(APP.read_text(encoding="utf-8"))
-NOMS = (
-    "ECART_DEPART_KM",
-    "VITESSE_ESTIMATION_KT",
-    "depart_contredit",
-    "arrivee_estimee",
-    "_heure",
-    "_ecoule",
-    "_lieu",
-    "lignes_horaires",
-)
-
-
-def _charger() -> dict:
-    noeuds = []
-    for n in ARBRE.body:
-        nom = getattr(n, "name", None)
-        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name):
-            nom = n.targets[0].id
-        if nom in NOMS:
-            noeuds.append(n)
-    assert len(noeuds) == len(NOMS)
-    espace = {
-        "routes": routes,
-        "pd": pd,
-        "UTC": UTC,
-        "datetime": datetime,
-        "timedelta": timedelta,
-    }
-    exec(compile(ast.Module(body=noeuds, type_ignores=[]), str(APP), "exec"), espace)  # noqa: S102
-    return espace
-
-
-FICHE = _charger()
-
-
+# -- Ce que la fiche en écrit -------------------------------------------------
 def aeroport(icao, iata, ville, lat, lon) -> routes.Aeroport:
     return routes.Aeroport(icao, iata, ville, ville, None, lat, lon)
 
@@ -253,23 +215,23 @@ def depart(lat=50.04, lon=8.56, vu=True, il_y_a_h=7.0) -> dict:
 
 
 def test_le_decollage_et_l_arrivee_sont_ecrits():
-    lignes = FICHE["lignes_horaires"](avion(), TRAJET, True, depart())
+    lignes = parcours.lignes_horaires(avion(), TRAJET, True, depart())
     assert lignes["Décollage"].startswith("Francfort (FRA), ")
     assert lignes["Décollage"].endswith("il y a 7 h 00")
     assert lignes["Arrivée estimée"].startswith("Washington (IAD), vers ")
 
 
 def test_un_decollage_non_capte_n_est_pas_date():
-    lignes = FICHE["lignes_horaires"](avion(), None, False, depart(vu=False))
+    lignes = parcours.lignes_horaires(avion(), None, False, depart(vu=False))
     assert lignes["Suivi depuis"].endswith("(décollage non capté)")
     assert "Décollage" not in lignes and "Arrivée estimée" not in lignes
 
 
 def test_un_depart_publie_loin_du_decollage_vu_contredit_l_itineraire():
-    assert not FICHE["depart_contredit"](TRAJET, depart())
-    assert FICHE["depart_contredit"](TRAJET, depart(lat=48.72, lon=2.38))  # Orly
-    assert not FICHE["depart_contredit"](TRAJET, depart(lat=48.72, lon=2.38, vu=False))
-    assert not FICHE["depart_contredit"](None, depart())
+    assert not parcours.depart_contredit(TRAJET, depart())
+    assert parcours.depart_contredit(TRAJET, depart(lat=48.72, lon=2.38))  # Orly
+    assert not parcours.depart_contredit(TRAJET, depart(lat=48.72, lon=2.38, vu=False))
+    assert not parcours.depart_contredit(None, depart())
 
 
 @pytest.mark.parametrize(
@@ -282,14 +244,14 @@ def test_un_depart_publie_loin_du_decollage_vu_contredit_l_itineraire():
     ],
 )
 def test_pas_d_arrivee_estimee_sans_vitesse_ou_deja_passee(champs):
-    assert FICHE["arrivee_estimee"](avion(**champs), TRAJET, True) is None
+    assert parcours.arrivee_estimee(avion(**champs), TRAJET, True) is None
 
 
 def test_l_arrivee_estimee_suit_la_distance_restante():
     maintenant = pd.Timestamp(datetime.now(UTC))
     pres = avion(latitude=39.5, longitude=-77.0, ground_speed_kt=360.0, snapshot_at=maintenant)
-    arrivee = FICHE["arrivee_estimee"](pres, TRAJET, True)
+    arrivee = parcours.arrivee_estimee(pres, TRAJET, True)
     restant = routes.distance_km(39.5, -77.0, IAD.latitude, IAD.longitude)
     attendu = maintenant + timedelta(hours=restant / (360 * 1.852))
     assert abs((arrivee - attendu.to_pydatetime()).total_seconds()) < 1
-    assert FICHE["arrivee_estimee"](pres, TRAJET, False) is None
+    assert parcours.arrivee_estimee(pres, TRAJET, False) is None

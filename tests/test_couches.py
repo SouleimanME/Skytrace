@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 import math
-import sys
-from pathlib import Path
 
 import duckdb
 import pandas as pd
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
-
-import ciel  # noqa: E402
-import couches  # noqa: E402
+import ciel
+import couches
 
 REQUETES = [
     couches.REQUETE_CARBONE,
@@ -243,16 +239,12 @@ def test_la_requete_du_globe_lit_la_compagnie():
     assert "a.airline_icao" in ciel.REQUETE
 
 
-def _page_reponse(dossier: str) -> None:
+def _page_reponse() -> None:
     """Une reponse du copilote relue, avec le bouton vers le globe."""
-    import sys
-
     import pandas as pd
     import streamlit as st
 
-    sys.path.insert(0, dossier)
     import copilote
-
     from skytrace.agent.tools import Artifact
 
     table = pd.DataFrame({"aircraft_icao24": ["3c6444", "<script>", "4ca7b5"]})
@@ -276,8 +268,7 @@ def _page_reponse(dossier: str) -> None:
 def test_une_reponse_du_copilote_part_vers_le_globe():
     from streamlit.testing.v1 import AppTest
 
-    dossier = str(Path(__file__).resolve().parents[1] / "dashboard")
-    page = AppTest.from_function(_page_reponse, args=(dossier,)).run()
+    page = AppTest.from_function(_page_reponse).run()
     assert not page.exception
     bouton = next(b for b in page.button if b.label.startswith("Voir sur le globe"))
     assert bouton.label == "Voir sur le globe (2 avions)"

@@ -17,7 +17,6 @@ from typing import Any
 
 import pyarrow.parquet as pq
 from dagster import (
-    AssetCheckExecutionContext,
     AssetCheckResult,
     AssetExecutionContext,
     AssetKey,
@@ -117,7 +116,7 @@ def raw_ourairports_airports(
         "pipeline continuerait a tourner en produisant du vide."
     ),
 )
-def check_snapshot_is_not_empty(context: AssetCheckExecutionContext) -> AssetCheckResult:
+def check_snapshot_is_not_empty() -> AssetCheckResult:
     settings = get_settings()
     snapshots = sorted(settings.states_dir.rglob("*.parquet"))
     if not snapshots:

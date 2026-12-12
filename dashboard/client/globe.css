@@ -1,0 +1,206 @@
+.ciel{
+  --encre:#F2F4F1; --pale:#A9B4BC;
+  /* Les tailles du titre suivent la largeur du heros (cqi), pas celle de la
+     fenetre : sur un grand ecran, le heros reste borne par la page et le
+     chiffre doit tenir sur une ligne dans sa colonne. */
+  container-type:inline-size;
+  position:relative; overflow:hidden; border-radius:10px; isolation:isolate;
+  height:clamp(560px, 86vh, 880px);
+  background:
+    radial-gradient(90% 80% at 66% 50%, #1A2B3B 0%, #101B26 52%, #090F16 100%);
+  color:var(--encre);
+  font-family:'Archivo', sans-serif;
+}
+canvas{ position:absolute; inset:0; width:100%; height:100%; display:block;
+  touch-action:pan-y; outline:none; }
+canvas:focus-visible{ box-shadow:inset 0 0 0 2px #F08DBB; border-radius:10px; }
+.ciel.tourne canvas{ cursor:grabbing; }
+.voile{ position:absolute; inset:0; pointer-events:none;
+  background:
+    linear-gradient(90deg, rgba(8,14,20,.78) 0%, rgba(8,14,20,.45) 30%, rgba(8,14,20,0) 50%),
+    linear-gradient(180deg, rgba(8,14,20,0) 60%, rgba(8,14,20,.55) 100%); }
+.haut{ position:absolute; top:28px; left:32px; max-width:min(40%, 30rem);
+  display:flex; flex-direction:column; gap:10px; pointer-events:none; }
+.haut, .bas{ transition:opacity .45s ease; }
+/* Suivre un avion, c'est regarder lui seul : le titre s'efface. */
+.ciel.suit .haut, .ciel.suit .bas{ opacity:0; }
+.ciel.suit .teintes, .ciel.suit .indice{ display:none; }
+.nom{ font-stretch:125%; font-weight:800; font-size:1.5rem; letter-spacing:-0.01em; }
+.desc{ margin:0; color:var(--pale); font-size:.875rem; line-height:1.55; }
+.bas{ position:absolute; left:32px; bottom:30px; max-width:min(46%, 36rem);
+  pointer-events:none; }
+.titre{ margin:0; }
+.volets{ display:flex; flex-wrap:nowrap; gap:.1em; font-size:clamp(2.5rem, 6.8cqi, 5.75rem);
+  line-height:1; perspective:600px; }
+.volet{ position:relative; display:inline-block; min-width:.78em; padding:.08em .1em .06em;
+  text-align:center; background:#0B1218; color:var(--encre); border-radius:.07em;
+  font-stretch:112%; font-weight:700; font-variant-numeric:tabular-nums;
+  box-shadow:0 .04em 0 rgba(0,0,0,.5), inset 0 0 0 1px rgba(242,244,241,.06); }
+.volet::after{ content:""; position:absolute; left:0; right:0; top:50%; height:.02em;
+  background:#000; opacity:.85; }
+.volet.claque{ animation:claque 90ms linear; }
+@keyframes claque{ from{ transform:rotateX(-70deg); filter:brightness(.6); } to{ transform:none; } }
+.sep{ display:inline-block; width:.12em; }
+.suite{ display:block; margin-top:.3em; font-stretch:125%; font-weight:650;
+  font-size:clamp(1.25rem, 2.25cqi, 2rem); letter-spacing:-0.02em; line-height:1.1; }
+.lu{ position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0);
+  white-space:nowrap; }
+.proche{ margin:.7em 0 0; font-size:clamp(1rem, 1.4cqi, 1.1875rem); line-height:1.4;
+  font-variant-numeric:tabular-nums; }
+.proche b{ font-weight:700; font-stretch:112%; }
+.legende{ margin:12px 0 0; max-width:56ch; color:var(--pale); font-size:.8125rem; line-height:1.55; }
+.cles{ position:absolute; right:28px; bottom:28px; display:flex; flex-direction:column;
+  max-width:min(44%, 34rem);
+  align-items:flex-end; gap:10px; font-size:.8125rem; color:var(--pale);
+  text-shadow:0 1px 6px rgba(8,14,20,.9); }
+.horloge{ margin:0; display:flex; flex-direction:column; align-items:flex-end; gap:2px; }
+.horloge b{ color:var(--encre); font-size:1.75rem; font-weight:650; font-stretch:112%;
+  font-variant-numeric:tabular-nums; letter-spacing:-0.01em; line-height:1; }
+.teintes{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:4px;
+  align-items:flex-end; }
+.teintes li{ display:flex; align-items:center; gap:8px; }
+.teintes li[hidden], .teintes[hidden]{ display:none; }
+.teintes i{ width:10px; height:10px; border-radius:50%; }
+.c0{ background:#F08DBB; } .c1{ background:#7DAAE3; } .c2{ background:#DDAA4E; }
+.cn{ background:#33475A; box-shadow:inset 0 0 0 1px rgba(242,244,241,.25); }
+.ca{ background:#FFD08A; box-shadow:0 0 6px 2px rgba(255,190,100,.7); }
+.k0{ background:#45C989; } .k1{ background:#A9D36B; } .k2{ background:#F2A65A; }
+.k3{ background:#EA6A3A; } .k4{ background:#56636D; }
+.actions{ display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+button{ font:inherit; font-weight:600; color:var(--encre); cursor:pointer;
+  background:rgba(14,24,33,.7); border:1px solid rgba(242,244,241,.28);
+  border-radius:5px; padding:6px 12px; text-shadow:none; }
+button[hidden]{ display:none; }
+/* Le survol seulement avec une souris : sur un ecran tactile, l'etat de
+   survol reste colle au bouton touche, qui a l'air encore enfonce. */
+@media (hover:hover){ button:hover{ background:rgba(242,244,241,.16); } }
+button:disabled{ cursor:progress; opacity:.7; }
+button:focus-visible, input:focus-visible{ outline:2px solid #F08DBB; outline-offset:2px; }
+.frise{ display:flex; flex-direction:column; gap:2px; width:min(300px, 34cqi); }
+.frise[hidden]{ display:none; }
+.frise input{ width:100%; margin:0; accent-color:#F08DBB; cursor:pointer; }
+.frise-bornes{ display:flex; justify-content:space-between; margin:0; font-size:.75rem; }
+.fiche{ position:absolute; top:24px; right:24px; width:min(290px, 36cqi);
+  background:rgba(8,14,20,.86); border:1px solid #2E3D49; border-radius:8px;
+  padding:14px 16px; backdrop-filter:blur(4px); }
+.fiche[hidden]{ display:none; }
+.zoom{ position:absolute; top:24px; right:24px; display:flex; flex-direction:column; gap:6px; }
+.zoom button{ width:36px; height:36px; padding:0; font-size:1.25rem; line-height:1; }
+.ciel.suit .fiche{ right:72px; }
+.f-indic{ display:flex; flex-wrap:wrap; gap:3px; font-size:1.5rem; line-height:1; }
+.f-indic .volet{ min-width:.72em; }
+.f-cie{ margin:10px 0; font-weight:650; font-stretch:112%; font-size:1rem; }
+.fiche dl{ display:grid; grid-template-columns:auto 1fr; gap:4px 14px; margin:0;
+  font-size:.8125rem; line-height:1.35; }
+.fiche dt{ color:var(--pale); }
+.fiche dd{ margin:0; font-variant-numeric:tabular-nums; }
+.f-note{ margin:10px 0 0; color:var(--pale); font-size:.75rem; line-height:1.45; }
+.f-boutons{ display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.f-boutons button{ font-size:.875rem; }
+.f-cockpit[aria-pressed="true"]{ border-color:#F08DBB; }
+/* Les couches : des interrupteurs, en haut a droite, a gauche du zoom. */
+/* Le coin en haut a droite, a gauche du zoom : les couches, puis la reponse
+   du copilote quand il y en a une. */
+.coin{ position:absolute; top:24px; right:72px; display:flex; flex-direction:column;
+  align-items:flex-end; gap:10px; max-width:calc(100% - 120px - min(40%, 30rem)); }
+.couches{ display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
+.couches button{ font-size:.8125rem; padding:7px 12px; }
+/* Une couche active est rose, avec la croix qui la retire : on voit d'un
+   coup d'oeil ce qui est allume et comment l'eteindre. */
+.couches button[aria-pressed="true"]{ background:#F08DBB; color:#0B1218; border-color:#F08DBB; }
+.couches button[aria-pressed="true"]::after{ content:"×"; content:"×" / ""; margin-left:8px;
+  font-weight:700; }
+@media (hover:hover){
+  .couches button[aria-pressed="true"]:hover{ background:#F6AECF; }
+}
+/* En suivant un avion, les couches restent la, et la fiche passe dessous ;
+   la recherche s'efface : la fiche a besoin de sa hauteur. */
+.ciel.suit .chercher, .ciel.suit .trouve{ display:none; }
+.ciel.suit .fiche{ top:calc(24px + var(--coin, 0px)); }
+.ciel.cockpit .coin, .ciel.cockpit .zoom, .ciel.cockpit .f-complete{ display:none; }
+.ciel.cockpit .voile{ opacity:0; }
+/* Dans le cockpit, la fiche se reduit a l'avion et a ses deux boutons. */
+.ciel.cockpit .fiche dl, .ciel.cockpit .f-note, .ciel.cockpit .temps-bouton,
+.ciel.cockpit .recentrer{ display:none; }
+/* La recherche par nom : un champ, ses propositions, et ce qu'elle a trouve. */
+.chercher{ position:relative; width:min(340px, 100%); }
+.chercher[hidden]{ display:none; }
+.ch-champ{ width:100%; box-sizing:border-box; font:inherit; font-size:.875rem; color:var(--encre);
+  background:rgba(8,14,20,.82); border:1px solid rgba(242,244,241,.28); border-radius:5px;
+  padding:9px 12px; -webkit-appearance:none; appearance:none; }
+.ch-champ::placeholder{ color:var(--pale); opacity:1; }
+.ch-champ::-webkit-search-cancel-button{ -webkit-appearance:none; appearance:none; display:none; }
+.ch-liste{ position:absolute; z-index:3; left:0; right:0; top:calc(100% + 4px); margin:0;
+  padding:4px; list-style:none; background:#0B1218; border:1px solid #2E3D49; border-radius:6px;
+  max-height:min(300px, 42vh); overflow:auto; font-size:.8125rem; }
+.ch-liste[hidden]{ display:none; }
+.ch-liste li{ display:flex; align-items:baseline; gap:10px; padding:8px; border-radius:4px;
+  cursor:pointer; }
+.ch-liste li[aria-selected="true"]{ background:rgba(240,141,187,.18); }
+.ch-liste .ch-nom{ flex:1; min-width:0; overflow-wrap:anywhere; color:var(--encre); font-weight:600; }
+.ch-liste .ch-info{ color:var(--pale); white-space:nowrap; font-variant-numeric:tabular-nums; }
+.ch-liste li.ch-vide{ color:var(--pale); cursor:default; }
+.trouve, .copilote{ width:min(340px, 100%); box-sizing:border-box;
+  display:flex; align-items:flex-start; gap:12px; padding:10px 12px;
+  background:rgba(8,14,20,.86); border:1px solid #2E3D49; border-left:3px solid #F08DBB;
+  border-radius:6px; font-size:.8125rem; line-height:1.45; color:var(--pale); }
+.trouve[hidden], .copilote[hidden]{ display:none; }
+.trouve p, .copilote p{ margin:0; flex:1; min-width:0; overflow-wrap:anywhere; }
+.trouve b, .copilote b{ display:block; color:var(--encre); font-weight:650; }
+.trouve button, .copilote button{ padding:4px 10px; font-size:.75rem; }
+/* Les prochains passages : un petit tableau des departs, en volets. */
+.passages{ margin:.9em 0 0; font-size:.8125rem; font-variant-numeric:tabular-nums; }
+.passages[hidden]{ display:none; }
+.p-titre{ margin:0 0 4px; color:var(--pale); }
+.passages ol{ list-style:none; margin:0; padding:0; display:grid; gap:3px;
+  grid-template-columns:max-content max-content max-content; column-gap:14px; }
+.passages li{ display:contents; }
+.passages li span{ padding:2px 0; }
+.p-indic{ display:inline-block; font-weight:700; font-stretch:112%; letter-spacing:.04em;
+  color:var(--encre); }
+.p-indic.claque{ animation:claque 120ms linear; }
+.p-dans{ color:#F08DBB; text-align:right; }
+.indice{ margin:0; font-size:.75rem; }
+.bulle{ position:absolute; pointer-events:none; transform:translate(14px, -50%);
+  background:#0B1218; border:1px solid #2E3D49; border-radius:4px; padding:6px 10px;
+  font-size:.8125rem; line-height:1.4; color:var(--pale); white-space:nowrap; }
+.bulle.gauche{ transform:translate(calc(-100% - 14px), -50%); }
+.bulle b{ display:block; color:var(--encre); font-stretch:112%; font-size:.9375rem; }
+.bulle small{ display:block; margin-top:2px; font-size:.75rem; color:#F08DBB; }
+@media (max-width: 760px){
+  .ciel{ height:clamp(600px, 88svh, 760px); }
+  .voile{ background:linear-gradient(180deg, rgba(8,14,20,.35) 0%, rgba(8,14,20,0) 18%,
+    rgba(8,14,20,0) 46%, rgba(8,14,20,.9) 64%); }
+  .haut{ top:18px; left:18px; max-width:none; }
+  .desc, .legende, .teintes, .indice{ display:none; }
+  /* Au-dessus des commandes, quelle que soit leur hauteur (mesuree par le script). */
+  .bas{ left:18px; right:18px; bottom:calc(var(--cles, 64px) + 30px); max-width:none; }
+  .cles{ left:18px; right:18px; bottom:18px; max-width:none; flex-direction:row; align-items:center;
+    justify-content:space-between; }
+  .horloge{ align-items:flex-start; }
+  .horloge b{ font-size:1.25rem; }
+  .cles{ flex-wrap:wrap; row-gap:8px; }
+  .frise{ order:-1; width:100%; }
+  .fiche{ top:auto; right:12px; left:12px; bottom:calc(var(--cles, 64px) + 26px); width:auto;
+    padding:12px 14px; }
+  .fiche dl{ gap:2px 12px; font-size:.75rem; }
+  .f-cie{ margin:6px 0; }
+  button{ padding:6px 10px; }
+  .f-note{ display:none; }
+  .ciel.suit .bas{ visibility:hidden; }
+  /* En suivant un avion, la fiche a besoin de la place : seules restent les
+     commandes du suivi. */
+  .ciel.suit .horloge, .ciel.suit .temps-bouton{ display:none; }
+  .zoom{ top:16px; right:16px; }
+  .ciel.suit .fiche{ right:12px; top:auto; }
+  .coin{ top:58px; left:18px; right:64px; max-width:none; align-items:stretch; gap:8px; }
+  .couches{ justify-content:flex-start; }
+  .couches button{ font-size:.75rem; padding:5px 9px; }
+  .chercher, .trouve, .copilote{ width:auto; }
+  /* Sous 16 px, un telephone agrandit la page quand on touche le champ. */
+  .ch-champ{ font-size:1rem; padding:7px 10px; }
+  /* Le titre doit rester sous le globe : le tableau des passages, comme
+     la legende, ne tient que sur un grand ecran. */
+  .passages{ display:none; }
+  .actions{ flex:1 1 auto; }
+}

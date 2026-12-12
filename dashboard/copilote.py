@@ -10,7 +10,6 @@ l'apparence.
 from __future__ import annotations
 
 import html
-import json
 import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -126,8 +125,7 @@ def warehouse_epoch(database: Path) -> int:
 
 
 def _fmt_nombre(valeur: float, decimales: int = 0) -> str:
-    texte = f"{valeur:,.{decimales}f}".replace(",", " ").replace(".", ",")
-    return texte
+    return f"{valeur:,.{decimales}f}".replace(",", " ").replace(".", ",")
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +263,67 @@ def _render_step(index: int, step: dict[str, Any]) -> None:
             )
 
 
+def _render_figures(turn: dict[str, Any], theme: Theme, cle: str) -> None:
+    for rang, step in enumerate(turn.get("steps", [])):
+        artefact = step.get("artifact")
+        if artefact is not None and artefact.kind == "chart" and not step["is_error"]:
+            fig = figure_for(artefact, theme)
+            if fig is not None:
+                # La meme question posee deux fois donne deux fois la meme figure.
+                st.plotly_chart(
+                    fig,
+                    width="stretch",
+                    config=theme.chart_config(),
+                    key=f"figure_{cle}_{rang}",
+                )
+
+
+def _bouton_globe(turn: dict[str, Any], vers_globe: Callable[[dict], None], cle: str) -> None:
+    """Le bouton qui montre sur le globe les avions et les lieux de la réponse."""
+    import couches
+
+    tables = [
+        step["artifact"].frame
+        for step in turn.get("steps", [])
+        if not step["is_error"]
+        and step.get("artifact") is not None
+        and step["artifact"].frame is not None
+    ]
+    cibles = couches.cibles_copilote(tables, turn["question"])
+    if cibles is not None:
+        n_avions, n_lieux = len(cibles["avions"]), len(cibles["points"])
+        parties = []
+        if n_avions:
+            parties.append(f"{n_avions} avion{'s' if n_avions > 1 else ''}")
+        if n_lieux:
+            parties.append(f"{n_lieux} lieu{'x' if n_lieux > 1 else ''}")
+        if st.button(
+            f"Voir sur le globe ({' et '.join(parties)})",
+            key=f"globe_{cle}",
+            icon=":material/public:",
+        ):
+            vers_globe(cibles)
+
+
+def _render_demarche(turn: dict[str, Any]) -> None:
+    """Les requêtes et le raisonnement, repliés sous la réponse."""
+    n = len(turn.get("steps", []))
+    with st.expander(f"Comment cette réponse a été obtenue ({n} action{'s' if n > 1 else ''})"):
+        if turn.get("thinking"):
+            st.markdown(
+                '<div class="thinking-label">Raisonnement résumé</div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                f'<div class="thinking">{html.escape(turn["thinking"][:3000])}</div>',
+                unsafe_allow_html=True,
+            )
+        for i, step in enumerate(turn.get("steps", []), start=1):
+            if step.get("note"):
+                st.caption(step["note"])
+            _render_step(i, step)
+
+
 def render_turn(
     turn: dict[str, Any],
     theme: Theme,
@@ -287,63 +346,13 @@ def render_turn(
         st.markdown(BYLINE, unsafe_allow_html=True)
         st.markdown(turn["answer"])
 
-    for rang, step in enumerate(turn.get("steps", [])):
-        artefact = step.get("artifact")
-        if artefact is not None and artefact.kind == "chart" and not step["is_error"]:
-            fig = figure_for(artefact, theme)
-            if fig is not None:
-                # La meme question posee deux fois donne deux fois la meme figure.
-                st.plotly_chart(
-                    fig,
-                    width="stretch",
-                    config=theme.chart_config(),
-                    key=f"figure_{cle}_{rang}",
-                )
-
+    _render_figures(turn, theme, cle)
     if vers_globe is not None and not turn.get("error"):
-        import couches
-
-        tables = [
-            step["artifact"].frame
-            for step in turn.get("steps", [])
-            if not step["is_error"]
-            and step.get("artifact") is not None
-            and step["artifact"].frame is not None
-        ]
-        cibles = couches.cibles_copilote(tables, turn["question"])
-        if cibles is not None:
-            n_avions, n_lieux = len(cibles["avions"]), len(cibles["points"])
-            parties = []
-            if n_avions:
-                parties.append(f"{n_avions} avion{'s' if n_avions > 1 else ''}")
-            if n_lieux:
-                parties.append(f"{n_lieux} lieu{'x' if n_lieux > 1 else ''}")
-            if st.button(
-                f"Voir sur le globe ({' et '.join(parties)})",
-                key=f"globe_{cle}",
-                icon=":material/public:",
-            ):
-                vers_globe(cibles)
-
+        _bouton_globe(turn, vers_globe, cle)
     if turn.get("meta"):
         st.markdown(_meta_html(turn["meta"]), unsafe_allow_html=True)
-
     if turn.get("steps") or turn.get("thinking"):
-        n = len(turn.get("steps", []))
-        with st.expander(f"Comment cette réponse a été obtenue ({n} action{'s' if n > 1 else ''})"):
-            if turn.get("thinking"):
-                st.markdown(
-                    '<div class="thinking-label">Raisonnement résumé</div>',
-                    unsafe_allow_html=True,
-                )
-                st.markdown(
-                    f'<div class="thinking">{html.escape(turn["thinking"][:3000])}</div>',
-                    unsafe_allow_html=True,
-                )
-            for i, step in enumerate(turn.get("steps", []), start=1):
-                if step.get("note"):
-                    st.caption(step["note"])
-                _render_step(i, step)
+        _render_demarche(turn)
 
 
 def _run_question(question: str, agent: CopilotAgent) -> dict[str, Any]:
@@ -424,7 +433,7 @@ def _run_question(question: str, agent: CopilotAgent) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Page : copilote
+# La page du copilote
 # ---------------------------------------------------------------------------
 def page_copilot(
     database: Path,
@@ -656,216 +665,3 @@ def render_lecture(figure: Any, cle: str, titre: str) -> None:
         "</div>",
         unsafe_allow_html=True,
     )
-
-
-# ---------------------------------------------------------------------------
-# Page : architecture
-# ---------------------------------------------------------------------------
-ARCHITECTURE_SVG = """
-<svg class="arch" viewBox="0 0 1100 440" xmlns="http://www.w3.org/2000/svg" role="img"
-     aria-label="Architecture de SkyTrace, des sources de données aux usages">
-  <defs>
-    <marker id="fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
-            orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker>
-    <marker id="fl-ia" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
-            orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--ai)"/></marker>
-  </defs>
-  <style>
-    .b{fill:var(--raised);stroke:var(--ink);stroke-width:1}
-    .ia{fill:var(--raised);stroke:var(--ai);stroke-width:1.6}
-    .t{font:600 14px Archivo,sans-serif;fill:var(--ink)}
-    .t-ia{font:600 14px Archivo,sans-serif;fill:var(--ai)}
-    .s{font:400 12px Archivo,sans-serif;font-stretch:85%;fill:var(--muted)}
-    .k{font:600 13px Archivo,sans-serif;font-stretch:112%;fill:var(--ink)}
-    .rule{stroke:var(--ink);stroke-width:1}
-    .l{stroke:var(--muted);stroke-width:1.2;fill:none;marker-end:url(#fl)}
-    .l-ia{stroke:var(--ai);stroke-width:1.4;fill:none;marker-end:url(#fl-ia)}
-  </style>
-  <text class="k" x="20" y="22">Sources</text>
-  <text class="k" x="250" y="22">Collecte et lac</text>
-  <text class="k" x="500" y="22">Transformation</text>
-  <text class="k" x="760" y="22">Usages</text>
-  <line class="rule" x1="20" y1="32" x2="210" y2="32"/>
-  <line class="rule" x1="250" y1="32" x2="460" y2="32"/>
-  <line class="rule" x1="500" y1="32" x2="720" y2="32"/>
-  <line class="rule" x1="760" y1="32" x2="1080" y2="32"/>
-
-  <rect class="b" x="20" y="48" width="190" height="52" rx="2"/>
-  <text class="t" x="34" y="70">OpenSky Network</text><text class="s" x="34" y="88">positions ADS-B, OAuth2</text>
-  <rect class="b" x="20" y="110" width="190" height="52" rx="2"/>
-  <text class="t" x="34" y="132">OurAirports</text><text class="s" x="34" y="150">48 000 aérodromes</text>
-  <rect class="b" x="20" y="172" width="190" height="52" rx="2"/>
-  <text class="t" x="34" y="194">Open-Météo</text><text class="s" x="34" y="212">qualité de l'air</text>
-  <rect class="b" x="20" y="234" width="190" height="52" rx="2"/>
-  <text class="t" x="34" y="256">OpenFlights</text><text class="s" x="34" y="274">compagnies aériennes</text>
-
-  <rect class="b" x="250" y="78" width="210" height="76" rx="2"/>
-  <text class="t" x="264" y="104">Collecteur Python</text>
-  <text class="s" x="264" y="122">httpx, reprises, budget de quota</text>
-  <text class="s" x="264" y="138">GitHub Actions, chaque heure</text>
-  <rect class="b" x="250" y="178" width="210" height="76" rx="2"/>
-  <text class="t" x="264" y="204">Lac bronze</text>
-  <text class="s" x="264" y="222">Parquet zstd partitionné</text>
-  <text class="s" x="264" y="238">Cloudflare R2, immuable</text>
-
-  <rect class="b" x="500" y="48" width="220" height="238" rx="2"/>
-  <text class="t" x="514" y="74">dbt et DuckDB</text>
-  <text class="s" x="514" y="100">staging : typage, nettoyage</text>
-  <text class="s" x="514" y="118">intermediate : dédoublonnage,</text>
-  <text class="s" x="514" y="134">jointure spatiale</text>
-  <text class="s" x="514" y="152">marts : modèle en étoile</text>
-  <text class="s" x="514" y="182">table de faits incrémentale</text>
-  <text class="s" x="514" y="200">tests de qualité à chaque build</text>
-  <text class="s" x="514" y="218">classifieur scikit-learn</text>
-  <text class="s" x="514" y="236">Dagster en local</text>
-
-  <rect class="b" x="760" y="48" width="320" height="64" rx="2"/>
-  <text class="t" x="774" y="74">Tableau de bord Streamlit</text>
-  <text class="s" x="774" y="94">carte deck.gl, trafic, flotte, analyse</text>
-
-  <rect class="ia" x="760" y="130" width="320" height="96" rx="2"/>
-  <text class="t-ia" x="774" y="156">Copilote Claude</text>
-  <text class="s" x="774" y="176">boucle d'outils, SQL en lecture seule</text>
-  <text class="s" x="774" y="194">graphiques, démarche consultable</text>
-  <text class="s" x="774" y="212">quotas, jeu d'évaluation</text>
-
-  <rect class="ia" x="760" y="244" width="150" height="62" rx="2"/>
-  <text class="t-ia" x="774" y="270">Lecture du relevé</text>
-  <text class="s" x="774" y="290">sortie JSON structurée</text>
-  <rect class="ia" x="930" y="244" width="150" height="62" rx="2"/>
-  <text class="t-ia" x="944" y="270">Serveur MCP</text>
-  <text class="s" x="944" y="290">Claude Desktop et Code</text>
-
-  <path class="l" d="M210 74 C230 74 230 116 248 116"/>
-  <path class="l" d="M210 136 C230 136 230 120 248 120"/>
-  <path class="l" d="M210 198 C230 198 230 124 248 124"/>
-  <path class="l" d="M210 260 C230 260 230 128 248 128"/>
-  <path class="l" d="M355 154 L355 176"/>
-  <path class="l" d="M460 216 L498 188"/>
-  <path class="l" d="M720 80 L758 80"/>
-  <path class="l-ia" d="M720 178 L758 178"/>
-  <path class="l-ia" d="M720 248 C740 248 740 274 758 274"/>
-  <path class="l-ia" d="M720 278 H734 Q742 278 742 286 V318 Q742 326 750 326 H997 Q1005 326 1005 318 V308"/>
-
-  <line class="rule" x1="20" y1="350" x2="1080" y2="350"/>
-  <text class="k" x="20" y="376">Garanties communes</text>
-  <text class="s" x="20" y="400">Lecture seule de bout en bout. Aucun accès aux fichiers depuis l'agent. Requêtes
-  analysées par le parseur de DuckDB. Délais et plafonds de lignes.</text>
-  <text class="s" x="20" y="420">Cache de prompt, repli serveur en cas d'indisponibilité, coût affiché pour
-  chaque question, surveillance externe de la collecte.</text>
-</svg>
-"""
-
-
-def _latest_eval() -> dict[str, Any] | None:
-    chemin = PROJECT_ROOT / "evals" / "resultats" / "latest.json"
-    if not chemin.exists():
-        return None
-    try:
-        return json.loads(chemin.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
-def page_architecture(theme: Theme) -> None:
-    _ = theme
-    st.markdown(
-        """
-        <div class="page-head">
-          <div class="page-title" role="heading" aria-level="1">Comment SkyTrace
-          est construit</div>
-          <p class="page-lede">Un pipeline de données d'abord : collecte horaire, lac
-          immuable, modèles dbt testés. Le copilote vient ensuite, et ne lit que les tables
-          finales, documentées pour les humains comme pour le modèle.</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    st.markdown(f'<div class="arch-wrap">{ARCHITECTURE_SVG}</div>', unsafe_allow_html=True)
-
-    gauche, droite = st.columns(2, gap="large")
-    with gauche:
-        st.markdown(
-            """
-            <div class="panel">
-              <div class="panel-title" role="heading" aria-level="2">Ce que l'agent peut
-              faire, et rien de plus</div>
-              <ul>
-                <li><b>Quatre outils</b> : requête SQL, graphique, lecture d'une table, état
-                du pipeline, avec des schémas stricts côté API.</li>
-                <li><b>Quatre verrous sur le SQL</b> : une seule instruction SELECT vérifiée
-                par le parseur de DuckDB, une connexion en lecture seule sans accès aux
-                fichiers ni au réseau, un délai et un plafond de lignes, et un processus
-                à part, borné en mémoire et sans aucune clé.</li>
-                <li><b>Aucun chiffre inventé</b> : la consigne l'interdit, et chaque requête
-                exécutée reste consultable sous la réponse.</li>
-                <li><b>Un coût suivi</b> : cache de prompt, effort de raisonnement réglé,
-                quotas par session et par jour, coût affiché à chaque réponse.</li>
-              </ul>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    with droite:
-        st.markdown(
-            """
-            <div class="panel">
-              <div class="panel-title" role="heading" aria-level="2">Interroger l'entrepôt
-              depuis Claude (MCP)</div>
-              <p>Les mêmes outils, avec les mêmes verrous, sont exposés en serveur Model
-              Context Protocol. Claude Code ou Claude Desktop interrogent alors les tables
-              directement :</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        st.code("claude mcp add skytrace -- skytrace mcp", language="bash", wrap_lines=True)
-        st.code(
-            'skytrace ask "Quelle compagnie domine le ciel européen ce soir ?" -v',
-            language="bash",
-            wrap_lines=True,
-        )
-
-    st.markdown(
-        '<div class="section-title" role="heading" aria-level="2">Évaluation de l\'agent</div>',
-        unsafe_allow_html=True,
-    )
-    rapport = _latest_eval()
-    if rapport:
-        resume = rapport["summary"]
-        a, b, c, d = st.columns(4)
-        a.metric("Réussite", f"{resume['passed']}/{resume['cases']}")
-        b.metric("Étapes moyennes", f"{resume['mean_turns']}".replace(".", ","))
-        c.metric("Durée moyenne", f"{resume['mean_seconds']} s".replace(".", ","))
-        d.metric(
-            "Coût du jeu complet",
-            f"{resume['cost_usd']} $".replace(".", ",") if resume.get("cost_usd") else "n. d.",
-        )
-        lignes = pd.DataFrame(rapport["results"])[
-            ["id", "passed", "expected", "turns", "tool_calls", "elapsed_s", "detail"]
-        ]
-        st.dataframe(lignes, hide_index=True, width="stretch")
-        st.caption(
-            f"Modèle `{resume['model']}`, effort `{resume['effort']}`, "
-            f"exécuté le {resume['started_at'][:16].replace('T', ' ')} UTC."
-        )
-    else:
-        st.caption(
-            "Chaque question du jeu `evals/cas.yaml` est posée à l'agent, puis confrontée à "
-            "une requête SQL de référence exécutée sur le même entrepôt : notation "
-            "déterministe, sans modèle juge. Lancer `skytrace agent-eval` publie ici le "
-            "dernier rapport."
-        )
-        try:
-            from skytrace.agent.evals import load_cases
-
-            cas = load_cases(PROJECT_ROOT / "evals" / "cas.yaml")
-            st.dataframe(
-                pd.DataFrame(
-                    [{"cas": c.id, "question": c.question, "notation": c.attendu} for c in cas]
-                ),
-                hide_index=True,
-                width="stretch",
-            )
-        except Exception:  # noqa: BLE001, S110 - un jeu illisible n'empeche pas la page
-            pass

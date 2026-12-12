@@ -133,6 +133,19 @@ Event = TextDelta | ThinkingDelta | ToolCall | ToolResult | Finished | Failed
 # ---------------------------------------------------------------------------
 # Agent
 # ---------------------------------------------------------------------------
+def _expliquer(exc: Exception) -> tuple[str, str]:
+    """Le message et le code d'une erreur de l'API, pour qui pose la question."""
+    import anthropic
+
+    if isinstance(exc, anthropic.AuthenticationError):
+        return "Clé API refusée par Anthropic.", "authentification"
+    if isinstance(exc, anthropic.RateLimitError):
+        return "Limite de débit de l'API atteinte, réessayer dans une minute.", "debit"
+    if isinstance(exc, anthropic.APIStatusError):
+        return f"Erreur de l'API ({exc.status_code}).", "api"
+    return "Connexion à l'API impossible.", "reseau"
+
+
 class CopilotAgent:
     """Agent d'analyse sur l'entrepot SkyTrace.
 
@@ -209,21 +222,8 @@ class CopilotAgent:
                         elif event.type == "thinking":
                             yield ThinkingDelta(event.thinking)
                     response = stream.get_final_message()
-            except anthropic.AuthenticationError:
-                yield Failed("Clé API refusée par Anthropic.", "authentification", usage)
-                return
-            except anthropic.RateLimitError:
-                yield Failed(
-                    "Limite de débit de l'API atteinte, réessayer dans une minute.",
-                    "debit",
-                    usage,
-                )
-                return
-            except anthropic.APIStatusError as exc:
-                yield Failed(f"Erreur de l'API ({exc.status_code}).", "api", usage)
-                return
-            except anthropic.APIConnectionError:
-                yield Failed("Connexion à l'API impossible.", "reseau", usage)
+            except (anthropic.APIStatusError, anthropic.APIConnectionError) as exc:
+                yield Failed(*_expliquer(exc), usage)
                 return
 
             usage.add(response.usage)

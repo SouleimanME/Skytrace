@@ -265,7 +265,7 @@ Le fuseau est donc forcé à UTC aux trois endroits qui lisent l'entrepôt :
 |---|---|
 | `dbt/skytrace/profiles.yml` | `settings: TimeZone: "UTC"` |
 | `src/skytrace/warehouse/duck.py` | `SET TimeZone` à l'ouverture |
-| `dashboard/app.py` | idem, sur la connexion en lecture seule |
+| `dashboard/socle/entrepot.py` | idem, sur la connexion en lecture seule |
 
 C'est cohérent avec le reste : les partitions du lac (`ingest_date`,
 `ingest_hour`) sont dérivées d'UTC, et les plannings Dagster sont déclarés
@@ -334,6 +334,8 @@ différents et deux dimensions conformes.
 
 ```
 src/skytrace/         Bibliothèque : config, client API, ingestion, entrepôt
+    cli.py              Point d'entrée `skytrace`
+    commandes/          Les commandes, un module par thème
     config.py           Configuration 12-factor, barème de crédits
     opensky/            OAuth2, client résilient, schéma Arrow
     ingestion/          Écriture Parquet partitionné (couche bronze)
@@ -347,8 +349,12 @@ dbt/skytrace/         Transformations SQL, tests, macros
     tests/                Tests singuliers + test générique maison
 orchestration/        Assets, contrôles, jobs et plannings Dagster
 dashboard/            Application Streamlit
-    ciel.py             Le globe du premier écran
-    copilote.py         Pages Copilote IA et Architecture, briefing
+    app.py              Assemble la page, sans rien calculer
+    socle/              Accès aux données, thème, mise en page
+    vues/               Une rubrique par module
+    client/             CSS, JavaScript et gabarits envoyés au navigateur
+    ciel.py             Les données du globe
+    copilote.py         Page Copilote IA, briefing
     donnees.py          Page Données ouvertes
     liens.py            Liens partageables
 evals/                Jeu d'évaluation du copilote

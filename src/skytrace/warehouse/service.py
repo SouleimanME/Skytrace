@@ -97,6 +97,35 @@ def _identifiant(nom: str) -> str:
 # ---------------------------------------------------------------------------
 # Construction (cote collecteur)
 # ---------------------------------------------------------------------------
+def _copier_la_serie_observee(connexion) -> None:
+    """Ecrit `prevision.observe` a partir de l'entrepot attache sous `source`."""
+    import duckdb
+
+    # La serie que la prevision cherche a predire, heure par heure : la
+    # demo y compare les previsions publiees, une fois l'heure passee.
+    from skytrace import prevision
+
+    connexion.execute("create schema prevision")
+    try:
+        connexion.execute(
+            "create table prevision.observe as "
+            "select date_trunc('hour', snapshot_at) as heure, median(en_vol) as en_vol "
+            "from (select snapshot_at, count(*) filter ("
+            "  where flight_phase <> 'sol' and not is_position_stale) as en_vol "
+            "  from source.marts.fct_aircraft_positions where ingestion_region = 'world' "
+            "  and snapshot_at > (select max(snapshot_at) "
+            "  from source.marts.fct_aircraft_positions) - to_days(cast(? as integer)) "
+            "  group by snapshot_at) group by 1 order by 1",
+            [prevision.OBSERVE_JOURS],
+        )
+    except duckdb.Error as exc:
+        # Un supplement : son absence ne prive pas la demo du reste.
+        logger.warning("Serie observee non copiee : %s", exc)
+        connexion.execute(
+            "create or replace table prevision.observe (heure timestamptz, en_vol double)"
+        )
+
+
 def construire(
     source: Path,
     cible: Path,
@@ -117,6 +146,8 @@ def construire(
     cites, par principe.
     """
     import duckdb
+
+    from skytrace import prevision
 
     if jours < 1:
         raise ValueError("il faut garder au moins un jour de positions")
@@ -154,29 +185,7 @@ def construire(
         positions, dernier = connexion.execute(
             f'select count(*), max(snapshot_at) from marts."{TABLE_DETAILLEE}"'  # noqa: S608
         ).fetchone()
-        # La serie que la prevision cherche a predire, heure par heure : la
-        # demo y compare les previsions publiees, une fois l'heure passee.
-        from skytrace import prevision
-
-        connexion.execute("create schema prevision")
-        try:
-            connexion.execute(
-                "create table prevision.observe as "
-                "select date_trunc('hour', snapshot_at) as heure, median(en_vol) as en_vol "
-                "from (select snapshot_at, count(*) filter ("
-                "  where flight_phase <> 'sol' and not is_position_stale) as en_vol "
-                "  from source.marts.fct_aircraft_positions where ingestion_region = 'world' "
-                "  and snapshot_at > (select max(snapshot_at) "
-                "  from source.marts.fct_aircraft_positions) - to_days(cast(? as integer)) "
-                "  group by snapshot_at) group by 1 order by 1",
-                [prevision.OBSERVE_JOURS],
-            )
-        except duckdb.Error as exc:
-            # Un supplement : son absence ne prive pas la demo du reste.
-            logger.warning("Serie observee non copiee : %s", exc)
-            connexion.execute(
-                "create or replace table prevision.observe (heure timestamptz, en_vol double)"
-            )
+        _copier_la_serie_observee(connexion)
         connexion.execute("detach source")
 
         connexion.execute("create schema journal")

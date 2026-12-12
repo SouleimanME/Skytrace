@@ -187,19 +187,19 @@ class TestRafraichissement:
     """La collecte ne retelecharge la table que tous les trois mois."""
 
     def test_table_recente_non_retelechargee(self, settings, monkeypatch):
-        from skytrace import cli
+        from skytrace.commandes import pipeline
 
         appels = []
         monkeypatch.setattr("skytrace.storage.object_age_seconds", lambda *a: 86400.0)
         monkeypatch.setattr("skytrace.ingestion.ingest_carburant", lambda s: appels.append(s))
 
-        cli._maybe_refresh_carburant(settings)
+        pipeline._maybe_refresh_carburant(settings)
 
         assert appels == []
 
     @pytest.mark.parametrize("age", [None, 91 * 86400.0])
     def test_table_absente_ou_vieille_retelechargee(self, settings, monkeypatch, age):
-        from skytrace import cli
+        from skytrace.commandes import pipeline
         from skytrace.ingestion.fleet import IngestedReference
 
         appels = []
@@ -209,12 +209,12 @@ class TestRafraichissement:
             lambda s: appels.append(s) or IngestedReference(uri="x", rows=1),
         )
 
-        cli._maybe_refresh_carburant(settings)
+        pipeline._maybe_refresh_carburant(settings)
 
         assert appels == [settings]
 
     def test_un_echec_n_interrompt_pas_la_collecte(self, settings, monkeypatch):
-        from skytrace import cli
+        from skytrace.commandes import pipeline
 
         def panne(_):
             raise httpx.ConnectError("EEA injoignable")
@@ -222,4 +222,4 @@ class TestRafraichissement:
         monkeypatch.setattr("skytrace.storage.object_age_seconds", lambda *a: None)
         monkeypatch.setattr("skytrace.ingestion.ingest_carburant", panne)
 
-        cli._maybe_refresh_carburant(settings)
+        pipeline._maybe_refresh_carburant(settings)

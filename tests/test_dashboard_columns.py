@@ -30,12 +30,17 @@ from pathlib import Path
 
 import pytest
 
-APP = Path(__file__).resolve().parents[1] / "dashboard" / "app.py"
+from socle.reglages import SCHEDULE_MINUTES
+
+TABLEAU = Path(__file__).resolve().parents[1] / "dashboard"
 
 
 @pytest.fixture(scope="module")
 def source() -> str:
-    return APP.read_text(encoding="utf-8")
+    """Tous les modules de la page, bout a bout."""
+    fichiers = [f for d in ("socle", "vues") for f in sorted((TABLEAU / d).glob("*.py"))]
+    futur = "from __future__ import annotations\n"
+    return "\n".join(f.read_text(encoding="utf-8").replace(futur, "") for f in fichiers)
 
 
 @pytest.fixture(scope="module")
@@ -157,8 +162,6 @@ class TestBornesDePonctualite:
 
     def test_la_cadence_du_code_est_couverte(self):
         """La valeur reellement en service doit passer, pas seulement des cas d'ecole."""
-        source = APP.read_text(encoding="utf-8")
-        ligne = next(x for x in source.splitlines() if x.startswith("SCHEDULE_MINUTES"))
-        cadence = int(ligne.split("=")[1].strip())
+        cadence = SCHEDULE_MINUTES
         bornes = self.bornes(cadence)
         assert all(bornes[i] < bornes[i + 1] for i in range(len(bornes) - 1))

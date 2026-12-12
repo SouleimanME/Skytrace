@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from skytrace.cli import _arguments_dbt
+from skytrace.commandes.outils import _arguments_dbt
 
 RACINE = Path(__file__).resolve().parents[1]
 MODELES = RACINE / "dbt" / "skytrace" / "models"

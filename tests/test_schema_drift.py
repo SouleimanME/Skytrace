@@ -19,36 +19,21 @@ sans jamais reussir.
 
 from __future__ import annotations
 
-import ast
 import re
 from pathlib import Path
 
 import pytest
 import yaml
 
+from socle import reconstruction
+
 RACINE = Path(__file__).resolve().parents[1]
-APP = RACINE / "dashboard" / "app.py"
 MARTS = RACINE / "dbt" / "skytrace" / "models" / "marts"
 
 
 @pytest.fixture(scope="module")
 def colonnes_exigees() -> dict[str, tuple[str, ...]]:
-    """Lit REQUIRED_COLUMNS sans importer le tableau de bord.
-
-    L'importer lancerait Streamlit et se connecterait a l'entrepot ; on se
-    contente de lire l'affectation dans l'arbre syntaxique.
-    """
-    for noeud in ast.walk(ast.parse(APP.read_text(encoding="utf-8"))):
-        est_affectation = (
-            isinstance(noeud, ast.Assign)
-            and len(noeud.targets) == 1
-            and isinstance(noeud.targets[0], ast.Name)
-            and noeud.targets[0].id == "REQUIRED_COLUMNS"
-        )
-        if est_affectation:
-            return ast.literal_eval(noeud.value)
-    pytest.fail("REQUIRED_COLUMNS introuvable dans dashboard/app.py")
-    return {}
+    return reconstruction.REQUIRED_COLUMNS
 
 
 @pytest.fixture(scope="module")

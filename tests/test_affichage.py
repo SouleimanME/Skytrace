@@ -1,13 +1,9 @@
-"""Ce que la page ecrit : nombres, dates, et choix qui ne s'eteignent pas.
-
-Les fonctions sont extraites de `dashboard/app.py` par analyse syntaxique :
-importer le module lancerait tout le tableau de bord.
-"""
+"""Ce que la page ecrit : nombres, dates, et choix qui ne s'eteignent pas."""
 
 from __future__ import annotations
 
 import ast
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,37 +12,22 @@ import pandas as pd
 import plotly.graph_objects as go
 import pytest
 
+from socle import cadre
+from socle.graphes import dates_en_francais
+from socle.texte import virgule
+from vues import parcours
+
 RACINE = Path(__file__).resolve().parents[1]
-APP = RACINE / "dashboard" / "app.py"
-ARBRE = ast.parse(APP.read_text(encoding="utf-8"))
-
-
-def _charger(*noms: str, **espace) -> dict:
-    noeuds = []
-    for n in ARBRE.body:
-        nom = n.name if isinstance(n, ast.FunctionDef) else None
-        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name):
-            nom = n.targets[0].id
-        if nom in noms:
-            noeuds.append(n)
-    assert len(noeuds) == len(noms)
-    exec(compile(ast.Module(body=noeuds, type_ignores=[]), str(APP), "exec"), espace)  # noqa: S102
-    return espace
 
 
 def test_les_nombres_ont_une_virgule():
-    virgule = _charger("virgule")["virgule"]
     assert virgule(45.23) == "45,2"
     assert virgule(0.174, 2, "+") == "+0,17"
     assert virgule(-0.05, 2, "+") == "-0,05"
 
 
 class TestDatesDesGraphiques:
-    appliquer = staticmethod(
-        _charger("DATES_FRANCAISES", "dates_en_francais", pd=pd, np=np, date=date)[
-            "dates_en_francais"
-        ]
-    )
+    appliquer = staticmethod(dates_en_francais)
 
     @pytest.mark.parametrize(
         "x",
@@ -70,9 +51,7 @@ class TestDatesDesGraphiques:
 
 
 def test_un_decollage_posterieur_au_releve_est_ecarte():
-    posterieur = _charger("_posterieur", pd=pd, datetime=datetime, timedelta=timedelta, UTC=UTC)[
-        "_posterieur"
-    ]
+    posterieur = parcours._posterieur
     releve = pd.Timestamp("2026-12-12 01:44")
     assert posterieur(datetime(2026, 12, 12, 2, 10, tzinfo=UTC), releve)
     assert not posterieur(datetime(2026, 12, 12, 1, 45, tzinfo=UTC), releve)
@@ -80,7 +59,7 @@ def test_un_decollage_posterieur_au_releve_est_ecarte():
     assert not posterieur(datetime(2026, 12, 12, 0, 10, tzinfo=UTC), pd.NaT)
 
 
-def test_un_choix_reclique_reste_allume():
+def test_un_choix_reclique_reste_allume(monkeypatch):
     st = SimpleNamespace(session_state={})
 
     def segmente(_libelle, *, options, key, on_change, **_):
@@ -88,7 +67,8 @@ def test_un_choix_reclique_reste_allume():
         return st.session_state[key]
 
     st.segmented_control = segmente
-    choisir = _charger("choix_obligatoire", st=st)["choix_obligatoire"]
+    monkeypatch.setattr(cadre, "st", st)
+    choisir = cadre.choix_obligatoire
     options = {"direct": "En direct", "stocke": "Dernier relevé"}
     assert choisir("Source", options, "source") == "direct"
     st.session_state["source"] = "stocke"
@@ -104,7 +84,7 @@ def test_un_choix_reclique_reste_allume():
 
 def test_chaque_graphique_a_sa_clef():
     """Deux figures identiques sans clef faisaient echouer toute la section."""
-    for fichier in (RACINE / "dashboard").glob("*.py"):
+    for fichier in (RACINE / "dashboard").rglob("*.py"):
         for n in ast.walk(ast.parse(fichier.read_text(encoding="utf-8"))):
             if (
                 isinstance(n, ast.Call)

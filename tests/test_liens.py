@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 
 import pytest
 
-RACINE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(RACINE / "dashboard"))
+import ciel
+import hall
+import liens
+import pays
 
-import ciel  # noqa: E402
-import hall  # noqa: E402
-import liens  # noqa: E402
-import pays  # noqa: E402
+RACINE = Path(__file__).resolve().parents[1]
 
 
 def test_les_parametres_connus_sont_lus():

@@ -81,7 +81,7 @@ where = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "dashboard", "tests"]
 
 [tool.ruff.lint]
 # `S` = regles de securite (bandit). Ajoutees apres un audit qui a trouve
@@ -95,17 +95,15 @@ ignore = ["E501"]
 # Un test EST une suite d'assertions : `assert` y est l'outil, pas un risque.
 # Les valeurs factices y sont voulues, et le sous-processus lance est le
 # notre.
-# `exec` sert a charger une fonction du tableau de bord sans demarrer
-# Streamlit : c'est le moyen de tester l'isolation des sections.
-"tests/**" = ["S101", "S102", "S105", "S106", "S603", "S607"]
+"tests/**" = ["S101", "S105", "S106", "S603", "S607"]
 # Le tableau de bord relance dbt sur lui-meme : le binaire est `sys.executable`
 # et les arguments sont construits ici, jamais recus.
-"dashboard/app.py" = ["S603"]
+"dashboard/socle/reconstruction.py" = ["S603"]
 "scripts/**" = ["S603"]
-"src/skytrace/cli.py" = ["S603"]
+"src/skytrace/commandes/outils.py" = ["S603"]
 "orchestration/**" = ["S603"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "dashboard"]
 addopts = "-q"

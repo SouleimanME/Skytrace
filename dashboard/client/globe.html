@@ -1,0 +1,92 @@
+<div class="ciel">
+  <canvas class="globe" tabindex="0" role="img"
+    aria-label="Globe des avions en vol au dernier relevé. Les flèches du clavier le font tourner, plus et moins le rapprochent et l'éloignent, Échap arrête le suivi d'un avion."></canvas>
+  <div class="voile" aria-hidden="true"></div>
+  <div class="haut">
+    <span class="nom">SkyTrace</span>
+    <p class="desc">Les positions ADS-B des avions du monde entier, relevées chaque heure
+    par le réseau OpenSky, modélisées avec dbt dans DuckDB, et interrogeables en
+    français avec Claude.</p>
+  </div>
+  <div class="bas">
+    <div class="titre" role="heading" aria-level="1">
+      <span class="volets" aria-hidden="true"></span>
+      <span class="suite" aria-hidden="true">avions en vol au dernier relevé</span>
+      <span class="lu"></span>
+    </div>
+    <p class="proche" hidden></p>
+    <div class="passages" hidden>
+      <p class="p-titre"></p>
+      <ol></ol>
+    </div>
+    <p class="legende"></p>
+  </div>
+  <aside class="fiche" hidden aria-label="Avion suivi">
+    <div class="f-indic" aria-hidden="true"></div>
+    <p class="lu f-lu"></p>
+    <p class="f-cie"></p>
+    <dl></dl>
+    <p class="f-note"></p>
+    <div class="f-boutons">
+      <button class="f-complete" type="button" hidden>Fiche complète</button>
+      <button class="f-cockpit" type="button" aria-pressed="false" hidden>Vue du cockpit</button>
+      <button class="f-lien" type="button">Copier le lien</button>
+      <button class="f-fermer" type="button">Arrêter le suivi</button>
+    </div>
+  </aside>
+  <div class="coin">
+  <div class="chercher" hidden>
+    <input class="ch-champ" type="search" maxlength="60" autocomplete="off" spellcheck="false"
+      enterkeyhint="search" placeholder="Chercher une compagnie" role="combobox"
+      aria-expanded="false" aria-controls="ch-liste" aria-autocomplete="list"
+      aria-label="Chercher une compagnie, un constructeur ou un vol">
+    <ul class="ch-liste" id="ch-liste" role="listbox" aria-label="Noms trouvés" hidden></ul>
+  </div>
+  <div class="trouve" role="status" hidden>
+    <p><b class="t-titre"></b><span class="t-detail"></span></p>
+    <button class="t-lien" type="button">Copier le lien</button>
+    <button class="t-effacer" type="button">Effacer</button>
+  </div>
+  <div class="couches" role="group" aria-label="Ce que montre le globe">
+    <button class="b-carbone" type="button" aria-pressed="false" hidden>Indice carbone</button>
+    <button class="b-routes" type="button" aria-pressed="false" hidden>Routes fréquentées</button>
+    <button class="b-loupe" type="button" aria-pressed="false" hidden>Loupe radar</button>
+  </div>
+  <div class="copilote" role="status" hidden>
+    <p><b class="c-titre"></b><span class="c-detail"></span></p>
+    <button class="c-effacer" type="button">Effacer</button>
+  </div>
+  </div>
+  <div class="cles">
+    <p class="horloge" hidden><span>Heure rejouée</span><b aria-hidden="true"></b></p>
+    <div class="frise" hidden>
+      <input type="range" min="0" max="60" step="1" value="0" aria-label="Heure du relevé">
+      <p class="frise-bornes"><span></span><span></span></p>
+    </div>
+    <ul class="teintes t-alt">
+      <li><i class="c0"></i>au-dessus de 28 000 ft</li>
+      <li><i class="c1"></i>de 10 000 à 28 000 ft</li>
+      <li><i class="c2"></i>sous 10 000 ft</li>
+      <li class="si-nuit" hidden><i class="cn"></i>côté nuit</li>
+      <li class="si-aero" hidden><i class="ca"></i>aéroports actifs la nuit</li>
+    </ul>
+    <ul class="teintes t-co2" hidden>
+      <li><i class="k0"></i>indice sous 96 : plus sobre</li>
+      <li><i class="k1"></i>de 96 à 100</li>
+      <li><i class="k2"></i>de 100 à 104</li>
+      <li><i class="k3"></i>104 et plus : plus émetteur</li>
+      <li><i class="k4"></i>compagnie non classée</li>
+    </ul>
+    <div class="actions">
+      <button class="temps-bouton" type="button" hidden>Rejouer les dernières 24 h</button>
+      <button class="recentrer" type="button" hidden></button>
+      <button class="pause" type="button" aria-pressed="false">Mettre en pause</button>
+    </div>
+    <p class="indice">Glissez pour tourner le globe, cliquez un avion pour le suivre</p>
+  </div>
+  <div class="zoom" role="group" aria-label="Zoom du globe">
+    <button class="rapprocher" type="button" aria-label="Rapprocher">+</button>
+    <button class="eloigner" type="button" aria-label="Éloigner">−</button>
+  </div>
+  <div class="bulle" hidden></div>
+</div>

@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 import base64
-import sys
-from pathlib import Path
 
 import duckdb
 import numpy as np
 import pandas as pd
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
-
-import ciel  # noqa: E402
+import ciel
 
 
 def _positions(*lignes):

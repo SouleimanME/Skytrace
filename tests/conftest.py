@@ -11,6 +11,11 @@ import pytest
 
 from skytrace.config import Settings, get_settings
 
+# Des l'import, pas seulement pendant les tests : `socle.reglages` lit la
+# configuration quand un test importe un module du tableau de bord, donc des
+# la collecte. Le `.env` du developpeur n'y entre jamais.
+Settings.model_config["env_file"] = None
+
 
 @pytest.fixture(autouse=True)
 def _isolate_from_dotenv(monkeypatch):
@@ -19,9 +24,8 @@ def _isolate_from_dotenv(monkeypatch):
     pydantic-settings complete les champs non fournis depuis `.env`. Sans cette
     isolation, des identifiants R2 locaux feraient ecrire les tests sur le vrai
     bucket (et ecraseraient les donnees de production). On desactive donc le
-    chargement du `.env` pour toute la suite.
+    chargement du `.env` pour toute la suite (voir en tete de ce fichier).
     """
-    monkeypatch.setitem(Settings.model_config, "env_file", None)
     # Le pipeline interroge adsb.lol : jamais depuis la suite de tests.
     monkeypatch.setenv("SKYTRACE_ADSBLOL", "false")
     get_settings.cache_clear()

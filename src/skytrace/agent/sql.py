@@ -176,6 +176,13 @@ def _environnement() -> dict[str, str]:
     return {nom: os.environ[nom] for nom in utiles if nom in os.environ}
 
 
+#: Les erreurs que le processus isole designe par un mot (voir `isole.py`).
+MESSAGES_ISOLE = {
+    "memoire": MESSAGE_MEMOIRE,
+    "volume": "Résultat trop volumineux. Choisir moins de colonnes, ou agréger.",
+}
+
+
 def _executer(base: str, sql: str, delai: float) -> pd.DataFrame:
     """Le resultat de `sql`, calcule par un processus surveille (`isole.py`)."""
     demande = json.dumps(
@@ -240,6 +247,11 @@ def _executer(base: str, sql: str, delai: float) -> pd.DataFrame:
 
     if trop_gros.is_set():
         raise QueryFailedError(MESSAGE_MEMOIRE)
+    return _lire_reponse(sortie, trop_long)
+
+
+def _lire_reponse(sortie: bytes, trop_long: QueryFailedError) -> pd.DataFrame:
+    """Le tableau rendu par le processus isole, ou l'erreur qu'il annonce."""
     entete, _, corps = sortie.partition(b"\n")
     try:
         reponse = json.loads(entete)
@@ -249,12 +261,10 @@ def _executer(base: str, sql: str, delai: float) -> pd.DataFrame:
     erreur = reponse["erreur"]
     if erreur == "delai":
         raise trop_long
-    if erreur == "memoire":
-        raise QueryFailedError(MESSAGE_MEMOIRE)
-    if erreur == "volume":
-        raise QueryFailedError("Résultat trop volumineux. Choisir moins de colonnes, ou agréger.")
     if erreur:
-        raise QueryFailedError(reponse.get("message", "Requête impossible."))
+        raise QueryFailedError(
+            MESSAGES_ISOLE.get(erreur) or reponse.get("message", "Requête impossible.")
+        )
 
     with pa.ipc.open_stream(corps) as flux:
         table = flux.read_all()

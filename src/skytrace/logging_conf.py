@@ -10,7 +10,7 @@ _CONFIGURED = False
 
 def configure_logging(level: str = "INFO") -> None:
     """Configure le logger racine une seule fois par process."""
-    global _CONFIGURED
+    global _CONFIGURED  # noqa: PLW0603 - un etat de processus, par nature
     if _CONFIGURED:
         return
 

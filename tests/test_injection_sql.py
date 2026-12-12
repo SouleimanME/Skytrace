@@ -16,10 +16,13 @@ jour ou quelqu'un revient a une f-string.
 from __future__ import annotations
 
 import ast
+import inspect
 import re
 from pathlib import Path
 
 import pytest
+
+from socle.entrepot import load
 
 RACINE = Path(__file__).resolve().parents[1]
 
@@ -58,17 +61,22 @@ class TestFiltreAdresseOaci:
 class TestRequetesLiees:
     def test_aucune_valeur_externe_interpolee_dans_le_tableau_de_bord(self):
         """LE test qui aurait empeche la faille : pas de f-string dans du SQL."""
-        source = (RACINE / "dashboard" / "app.py").read_text(encoding="utf-8")
         mots = re.compile(r"\b(select|from|where|group by|order by)\b", re.I)
 
         fautives = []
-        for noeud in ast.walk(ast.parse(source)):
+        noeuds = [
+            (f.name, n)
+            for d in ("socle", "vues")
+            for f in sorted((RACINE / "dashboard" / d).glob("*.py"))
+            for n in ast.walk(ast.parse(f.read_text(encoding="utf-8")))
+        ]
+        for fichier, noeud in noeuds:
             if not isinstance(noeud, ast.JoinedStr):
                 continue
             texte = "".join(p.value for p in noeud.values if isinstance(p, ast.Constant))
             interpole = [p for p in noeud.values if isinstance(p, ast.FormattedValue)]
             if interpole and mots.search(texte):
-                fautives.append(noeud.lineno)
+                fautives.append(f"{fichier}:{noeud.lineno}")
 
         assert fautives == [], (
             f"SQL construit par interpolation aux lignes {fautives}. "
@@ -77,14 +85,7 @@ class TestRequetesLiees:
 
     def test_load_accepte_des_parametres(self):
         """Sans ce parametre, les appelants n'ont pas d'autre choix que la f-string."""
-        source = (RACINE / "dashboard" / "app.py").read_text(encoding="utf-8")
-        signature = next(
-            n
-            for n in ast.walk(ast.parse(source))
-            if isinstance(n, ast.FunctionDef) and n.name == "load"
-        )
-        noms = [a.arg for a in signature.args.args]
-        assert "params" in noms
+        assert "params" in inspect.signature(load).parameters
 
 
 def test_les_regles_de_securite_restent_activees():

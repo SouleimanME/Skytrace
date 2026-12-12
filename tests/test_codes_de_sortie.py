@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from skytrace import cli
+from skytrace.commandes import codes, pipeline
 
 COLLECT_YML = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "collect.yml"
 
@@ -61,7 +61,9 @@ def test_un_test_en_echec_est_reconnu_comme_verdict(tmp_path):
         ],
     )
 
-    assert cli._verdicts_de_qualite(_Reglages(tmp_path)) == ["accepted_range_heading_deg__360__0"]
+    assert pipeline._verdicts_de_qualite(_Reglages(tmp_path)) == [
+        "accepted_range_heading_deg__360__0"
+    ]
 
 
 def test_une_erreur_dexecution_nest_pas_un_verdict(tmp_path):
@@ -76,7 +78,7 @@ def test_une_erreur_dexecution_nest_pas_un_verdict(tmp_path):
         [{"status": "error", "unique_id": "model.skytrace.fct_aircraft_positions"}],
     )
 
-    assert cli._verdicts_de_qualite(_Reglages(tmp_path)) == []
+    assert pipeline._verdicts_de_qualite(_Reglages(tmp_path)) == []
 
 
 def test_un_compte_rendu_absent_ne_conclut_rien(tmp_path):
@@ -87,7 +89,7 @@ def test_un_compte_rendu_absent_ne_conclut_rien(tmp_path):
     conclure « aucun verdict, donc rien de deterministe » est correct ; en
     conclure l'inverse arreterait les reessais quand ils servent.
     """
-    assert cli._verdicts_de_qualite(_Reglages(tmp_path)) == []
+    assert pipeline._verdicts_de_qualite(_Reglages(tmp_path)) == []
 
 
 def test_un_compte_rendu_illisible_ne_fait_pas_tomber_le_pipeline(tmp_path):
@@ -96,7 +98,7 @@ def test_un_compte_rendu_illisible_ne_fait_pas_tomber_le_pipeline(tmp_path):
     cible.mkdir(parents=True)
     (cible / "run_results.json").write_text("{ ceci n'est pas du json", encoding="utf-8")
 
-    assert cli._verdicts_de_qualite(_Reglages(tmp_path)) == []
+    assert pipeline._verdicts_de_qualite(_Reglages(tmp_path)) == []
 
 
 def test_le_pipeline_annonce_un_verdict_par_son_code_de_sortie(tmp_path, monkeypatch):
@@ -110,10 +112,10 @@ def test_le_pipeline_annonce_un_verdict_par_son_code_de_sortie(tmp_path, monkeyp
         tmp_path, [{"status": "fail", "unique_id": "test.skytrace.accepted_range_cap.ccc"}]
     )
 
-    monkeypatch.setattr(cli, "get_settings", lambda: reglages)
-    monkeypatch.setattr(cli, "cmd_ingest_states", lambda _a: 0)
-    monkeypatch.setattr(cli, "_maybe_refresh_air_quality", lambda _s: None)
-    monkeypatch.setattr(cli, "_maybe_refresh_fleet", lambda _s: None)
+    monkeypatch.setattr(pipeline, "get_settings", lambda: reglages)
+    monkeypatch.setattr(pipeline, "cmd_ingest_states", lambda _a: 0)
+    monkeypatch.setattr(pipeline, "_maybe_refresh_air_quality", lambda _s: None)
+    monkeypatch.setattr(pipeline, "_maybe_refresh_fleet", lambda _s: None)
     monkeypatch.setattr("skytrace.storage.object_age_seconds", lambda *_a, **_k: 0)
     monkeypatch.setattr("skytrace.storage.prune_old_states", lambda *_a, **_k: None)
     monkeypatch.setattr("skytrace.warehouse.tranches.faits_absents", lambda _s: False)
@@ -130,44 +132,44 @@ def test_le_pipeline_annonce_un_verdict_par_son_code_de_sortie(tmp_path, monkeyp
         )
         return 1
 
-    monkeypatch.setattr(cli, "cmd_dbt", dbt_en_echec)
+    monkeypatch.setattr(pipeline, "cmd_dbt", dbt_en_echec)
 
-    code = cli.cmd_pipeline(argparse.Namespace(with_reference=False))
+    code = pipeline.cmd_pipeline(argparse.Namespace(with_reference=False))
 
-    assert code == cli.CODE_VERDICT_QUALITE
+    assert code == codes.CODE_VERDICT_QUALITE
 
 
 def test_une_panne_passagere_garde_son_code(tmp_path, monkeypatch):
     """Sans verdict, le pipeline rend le code de dbt : le reessai reste possible."""
     reglages = _Reglages(tmp_path)
-    monkeypatch.setattr(cli, "get_settings", lambda: reglages)
-    monkeypatch.setattr(cli, "cmd_ingest_states", lambda _a: 0)
-    monkeypatch.setattr(cli, "_maybe_refresh_air_quality", lambda _s: None)
-    monkeypatch.setattr(cli, "_maybe_refresh_fleet", lambda _s: None)
+    monkeypatch.setattr(pipeline, "get_settings", lambda: reglages)
+    monkeypatch.setattr(pipeline, "cmd_ingest_states", lambda _a: 0)
+    monkeypatch.setattr(pipeline, "_maybe_refresh_air_quality", lambda _s: None)
+    monkeypatch.setattr(pipeline, "_maybe_refresh_fleet", lambda _s: None)
     monkeypatch.setattr("skytrace.storage.object_age_seconds", lambda *_a, **_k: 0)
     monkeypatch.setattr("skytrace.storage.prune_old_states", lambda *_a, **_k: None)
     monkeypatch.setattr("skytrace.warehouse.tranches.faits_absents", lambda _s: False)
-    monkeypatch.setattr(cli, "cmd_dbt", lambda _a: 1)
+    monkeypatch.setattr(pipeline, "cmd_dbt", lambda _a: 1)
 
-    code = cli.cmd_pipeline(argparse.Namespace(with_reference=False))
+    code = pipeline.cmd_pipeline(argparse.Namespace(with_reference=False))
 
-    assert code == cli.CODE_ECHEC_PASSAGER
+    assert code == codes.CODE_ECHEC_PASSAGER
 
 
 def _pipeline_sans_reseau(monkeypatch, tmp_path, *, faits_absents=False):
     """Pipeline dont chaque dependance externe est remplacee. Rend le journal des appels."""
     appels: list[str] = []
-    monkeypatch.setattr(cli, "get_settings", lambda: _Reglages(tmp_path))
-    monkeypatch.setattr(cli, "cmd_ingest_states", lambda _a: appels.append("collecte") or 0)
-    monkeypatch.setattr(cli, "_maybe_refresh_air_quality", lambda _s: None)
-    monkeypatch.setattr(cli, "_maybe_refresh_fleet", lambda _s: None)
+    monkeypatch.setattr(pipeline, "get_settings", lambda: _Reglages(tmp_path))
+    monkeypatch.setattr(pipeline, "cmd_ingest_states", lambda _a: appels.append("collecte") or 0)
+    monkeypatch.setattr(pipeline, "_maybe_refresh_air_quality", lambda _s: None)
+    monkeypatch.setattr(pipeline, "_maybe_refresh_fleet", lambda _s: None)
     monkeypatch.setattr("skytrace.storage.object_age_seconds", lambda *_a, **_k: 0)
     monkeypatch.setattr("skytrace.storage.prune_old_states", lambda *_a, **_k: None)
     monkeypatch.setattr("skytrace.warehouse.tranches.faits_absents", lambda _s: faits_absents)
     monkeypatch.setattr(
         "skytrace.warehouse.tranches.pre_remplir", lambda _s: appels.append("tranches") or 3
     )
-    monkeypatch.setattr(cli, "cmd_dbt", lambda _a: appels.append("build") or 0)
+    monkeypatch.setattr(pipeline, "cmd_dbt", lambda _a: appels.append("build") or 0)
     return appels
 
 
@@ -176,9 +178,9 @@ def test_un_reessai_ne_recollecte_pas_un_releve_deja_ecrit(tmp_path, monkeypatch
     appels = _pipeline_sans_reseau(monkeypatch, tmp_path)
     monkeypatch.setattr("skytrace.storage.newest_snapshot_age_seconds", lambda *_a, **_k: 120.0)
 
-    code = cli.cmd_pipeline(argparse.Namespace(with_reference=False, sauter_si_recent=15))
+    code = pipeline.cmd_pipeline(argparse.Namespace(with_reference=False, sauter_si_recent=15))
 
-    assert code == cli.CODE_OK
+    assert code == codes.CODE_OK
     assert appels == ["build"]
 
 
@@ -186,7 +188,7 @@ def test_un_releve_ancien_declenche_la_collecte(tmp_path, monkeypatch):
     appels = _pipeline_sans_reseau(monkeypatch, tmp_path)
     monkeypatch.setattr("skytrace.storage.newest_snapshot_age_seconds", lambda *_a, **_k: 3600.0)
 
-    cli.cmd_pipeline(argparse.Namespace(with_reference=False, sauter_si_recent=15))
+    pipeline.cmd_pipeline(argparse.Namespace(with_reference=False, sauter_si_recent=15))
 
     assert appels[0] == "collecte"
 
@@ -199,7 +201,7 @@ def test_un_lac_illisible_ne_bloque_pas_la_collecte(tmp_path, monkeypatch):
 
     monkeypatch.setattr("skytrace.storage.newest_snapshot_age_seconds", illisible)
 
-    cli.cmd_pipeline(argparse.Namespace(with_reference=False, sauter_si_recent=15))
+    pipeline.cmd_pipeline(argparse.Namespace(with_reference=False, sauter_si_recent=15))
 
     assert appels[0] == "collecte"
 
@@ -208,9 +210,9 @@ def test_un_entrepot_neuf_est_construit_par_tranches_avant_le_build(tmp_path, mo
     """Sur un runner sans cache, lire tout l'historique d'un coup depasse la memoire."""
     appels = _pipeline_sans_reseau(monkeypatch, tmp_path, faits_absents=True)
 
-    code = cli.cmd_pipeline(argparse.Namespace(with_reference=False))
+    code = pipeline.cmd_pipeline(argparse.Namespace(with_reference=False))
 
-    assert code == cli.CODE_OK
+    assert code == codes.CODE_OK
     assert appels == ["collecte", "tranches", "build"]
 
 
@@ -222,17 +224,22 @@ def test_une_tranche_en_echec_laisse_le_reessai_possible(tmp_path, monkeypatch):
 
     monkeypatch.setattr("skytrace.warehouse.tranches.pre_remplir", tranche_tuee)
 
-    code = cli.cmd_pipeline(argparse.Namespace(with_reference=False))
+    code = pipeline.cmd_pipeline(argparse.Namespace(with_reference=False))
 
-    assert code == cli.CODE_ECHEC_PASSAGER
+    assert code == codes.CODE_ECHEC_PASSAGER
     assert "build" not in appels
 
 
 def test_les_codes_sont_distincts():
     """Deux causes confondues dans un meme code redeviendraient indiscernables."""
-    codes = [cli.CODE_OK, cli.CODE_ECHEC_PASSAGER, cli.CODE_QUOTA_EPUISE, cli.CODE_VERDICT_QUALITE]
+    tous = [
+        codes.CODE_OK,
+        codes.CODE_ECHEC_PASSAGER,
+        codes.CODE_QUOTA_EPUISE,
+        codes.CODE_VERDICT_QUALITE,
+    ]
 
-    assert len(set(codes)) == len(codes)
+    assert len(set(tous)) == len(tous)
 
 
 # -- le workflow doit honorer ces codes --------------------------------------

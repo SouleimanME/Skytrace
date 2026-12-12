@@ -1,0 +1,718 @@
+/* Feuille de style du tableau de bord : la CARTE AERONAUTIQUE.
+
+   La version precedente habillait le projet en ecran sombre, degrades cyan
+   et violet, pastilles et etincelles : le costume de n'importe quel produit
+   "IA" de l'annee, qui ne disait rien du sujet. Celle-ci emprunte au
+   vocabulaire des cartes VFR et des fiches de controle : papier clair,
+   encre bleu nuit, filets fins, magenta pour la donnee, etiquettes en
+   caracteres etroits comme les annotations d'une carte.
+
+   Quatre regles.
+
+   1. TOUT passe par un jeton. Si une taille manque, on la choisit dans
+      l'echelle, on n'en invente pas une.
+   2. Deux couleurs de SENS, pas de decor. Le magenta marque la donnee et
+      l'element actif ; le bleu OACI marque ce qu'un modele a REDIGE. Le
+      lecteur distingue ainsi toujours le calcule du redige.
+   3. La hierarchie se fait par la taille, la chasse et la graisse :
+      Archivo large pour les titres, normal pour le texte, etroit pour les
+      etiquettes. Pas de capitales espacees, pas de monospace hors du code.
+   4. Les filets structurent, les boites sont rares. Un filet d'encre ouvre
+      une section, un filet gris separe ses parties.
+*/
+
+@import url('https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900;1,62..125,100..900&family=JetBrains+Mono:wght@400;500&display=swap');
+
+:root{
+  /* -- echelle typographique classique (12, 14, 16, 18, 24, 36, 52) ---- */
+  --t-xs:   0.75rem;
+  --t-sm:   0.875rem;
+  --t-base: 1rem;
+  --t-md:   1.125rem;
+  --t-lg:   1.5rem;
+  --t-xl:   2.25rem;
+  --t-hero: 3.25rem;
+
+  /* -- chasse d'Archivo (axe variable wdth) ---------------------------- */
+  --wide: 125%;
+  --semi: 112%;
+  --cond: 85%;
+
+  /* -- espacement : une echelle de 4 ----------------------------------- */
+  --s-0: 2px;  --s-1: 4px;  --s-2: 8px;  --s-3: 12px;
+  --s-4: 16px; --s-5: 24px; --s-6: 32px; --s-7: 48px;
+
+  /* -- un seul rayon, presque droit : une carte n'a pas de coins ronds -- */
+  --r: 3px;
+
+  /* -- papier et encre -------------------------------------------------- */
+  --bg:      #F2F4F1;
+  --surface: #FAFBF9;
+  --raised:  #FFFFFF;
+  --ink:     #16212C;
+  --text:    #16212C;
+  --muted:   #4E5A66;
+  --dim:     #66717B;
+  --line:        #D3D9D8;
+  --line-strong: #A9B3B5;
+
+  /* -- sens -------------------------------------------------------------- */
+  --accent:      #A1185A;
+  --accent-soft: rgba(161,24,90,0.08);
+  --ai:          #1C5A9C;
+  --ai-soft:     rgba(28,90,156,0.07);
+  --ok:   #2E7A4E;
+  --warn: #9A6514;
+  --err:  #B3261E;
+  --code-bg: #E8ECE8;
+  --eau: #D5E2E8;
+}
+
+/* ------------------------------------------------------------------ */
+/* Fond et gabarit                                                     */
+/* ------------------------------------------------------------------ */
+/* Le fond de .stApp n'est PAS impose ici : c'est le theme de Streamlit qui le
+   pose (memes valeurs dans config.toml), et la sonde de theme le lit pour
+   savoir lequel est affiche. L'imposer, c'etait faire lire a la sonde sa
+   propre reponse. */
+[data-testid="stHeader"]{ background:var(--bg); border-bottom:1px solid var(--line); }
+.block-container{
+  max-width:1280px; padding-top:calc(60px + var(--s-6)); padding-bottom:var(--s-7);
+}
+
+/* ------------------------------------------------------------------ */
+/* Typographie                                                         */
+/* ------------------------------------------------------------------ */
+.stApp{ color:var(--text); font-family:'Archivo',sans-serif; }
+p, li{ font-size:var(--t-base); line-height:1.55; }
+h1,h2,h3{
+  font-family:'Archivo',sans-serif !important; color:var(--ink);
+  text-transform:none; letter-spacing:-0.01em;
+}
+h2{ font-size:var(--t-lg) !important; font-weight:650; font-stretch:var(--semi);
+  line-height:1.2; margin:0 0 var(--s-3); }
+h3{ font-size:var(--t-md) !important; font-weight:600; line-height:1.3;
+  margin:0 0 var(--s-3); }
+code{ font-family:'JetBrains Mono',monospace; }
+/* La console SQL des donnees ouvertes : du code, donc la meme fonte. */
+.st-key-ouvert_sql textarea{ font-family:'JetBrains Mono',monospace; font-size:var(--t-sm); }
+/* Un st.html qui ne porte qu'un script ne prend pas de place dans la pile. */
+[data-testid="stElementContainer"]:has(> [data-testid="stHtml"] > script:only-child){ display:none; }
+
+/* Le titre de la page est une PHRASE, composee en grand : c'est le chiffre
+   du releve dit en francais, pas un indicateur sous une etiquette. */
+.lead-title{
+  font-stretch:var(--wide); font-weight:650; font-size:var(--t-hero);
+  line-height:1.04; letter-spacing:-0.025em; color:var(--ink);
+  max-width:20ch; margin:0 0 var(--s-4);
+  font-variant-numeric:lining-nums tabular-nums;
+}
+
+/* ------------------------------------------------------------------ */
+/* Etat de la collecte : un carre de couleur, comme un symbole de carte */
+/* ------------------------------------------------------------------ */
+.hud-status{
+  max-width:76ch; margin:0 0 var(--s-6);
+  color:var(--muted); font-size:var(--t-sm); line-height:1.5;
+}
+.hud-status .dot{ display:inline-block; width:9px; height:9px; margin-right:var(--s-2); }
+.hud-status b{ color:var(--ink); font-weight:600; }
+.hud-status.ok .dot{ background:var(--ok); }
+.hud-status.warn .dot{ background:var(--warn); }
+.hud-status.err .dot{ background:var(--err); }
+.hud-status.err b{ color:var(--err); }
+
+/* L'indice carbone, dit en une phrase sous les indicateurs : un filet    */
+/* vertical, pas une carte - il renvoie vers son onglet sans le copier.  */
+.carbone-band{
+  max-width:76ch; margin:var(--s-4) 0 var(--s-6);
+  padding:var(--s-2) 0 var(--s-2) var(--s-4);
+  border-left:3px solid var(--ok);
+  color:var(--muted); font-size:var(--t-sm); line-height:1.55;
+}
+.carbone-band b{ color:var(--ink); font-weight:600; }
+
+/* ------------------------------------------------------------------ */
+/* Bandes d'indicateurs : des cases sur un filet, comme une fiche de    */
+/* progression de vol. Pas de cartes, pas d'ombres.                    */
+/* ------------------------------------------------------------------ */
+.kpi-band{
+  display:grid; grid-template-columns:minmax(260px,1.2fr) 3fr;
+  border-top:1px solid var(--ink); border-bottom:1px solid var(--line);
+  margin-bottom:var(--s-2);
+}
+.card-grid{
+  display:grid; grid-template-columns:repeat(4,1fr);
+  border-top:1px solid var(--ink); border-bottom:1px solid var(--line);
+  margin-bottom:var(--s-3);
+}
+.kpi-band .card-grid{ border:none; border-left:1px solid var(--line); margin:0; }
+.card{
+  display:flex; flex-direction:column; gap:var(--s-1); min-width:0;
+  padding:var(--s-3) var(--s-4) var(--s-4);
+}
+.card + .card{ border-left:1px solid var(--line); }
+.card-grid > .card:first-child, .kpi-band > .card:first-child{ padding-left:0; }
+.kpi-band .card-grid > .card:first-child{ padding-left:var(--s-4); }
+.card-label{ color:var(--muted); font-size:var(--t-sm); font-stretch:var(--cond);
+  font-weight:500; }
+.card-row{ display:flex; align-items:baseline; gap:var(--s-3); flex-wrap:wrap; }
+.card-value{
+  color:var(--ink); font-stretch:var(--semi); font-weight:600;
+  font-size:var(--t-xl); line-height:1.1; letter-spacing:-0.02em;
+  font-variant-numeric:tabular-nums;
+}
+.card-value-sm{ font-size:var(--t-lg); }
+.card-note{ color:var(--dim); font-size:var(--t-xs); line-height:1.4; }
+.delta{ font-size:var(--t-sm); font-weight:600; font-variant-numeric:tabular-nums; }
+.delta.up{ color:var(--accent); }
+.delta.down{ color:var(--muted); }
+.spark{ width:100%; height:36px; display:block; margin-top:var(--s-1); }
+
+[data-testid="stMetric"]{
+  border-top:1px solid var(--ink); padding:var(--s-3) 0 0; background:none;
+}
+[data-testid="stMetricValue"]{
+  color:var(--ink); font-stretch:var(--semi); font-weight:600;
+  font-size:var(--t-lg); line-height:1.15; font-variant-numeric:tabular-nums;
+}
+[data-testid="stMetricLabel"] p{
+  color:var(--muted) !important; font-size:var(--t-sm); font-stretch:var(--cond);
+}
+
+/* ------------------------------------------------------------------ */
+/* Lecture redigee par Claude (bleu = redige par un modele)             */
+/* ------------------------------------------------------------------ */
+.brief{
+  display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:var(--s-6);
+  margin:var(--s-6) 0 var(--s-7); padding-top:var(--s-4);
+  border-top:1px solid var(--ink);
+}
+.byline{ color:var(--ai); font-size:var(--t-sm); font-weight:600; margin:0 0 var(--s-2); }
+.brief-title{
+  font-stretch:var(--semi); font-weight:650; font-size:var(--t-lg); line-height:1.2;
+  letter-spacing:-0.015em; color:var(--ink); margin:0 0 var(--s-3);
+}
+.brief-lede{ color:var(--muted); margin:0; max-width:52ch; }
+.brief-note{ color:var(--dim); font-size:var(--t-xs); line-height:1.45;
+  margin:var(--s-4) 0 0; max-width:56ch; }
+.brief-points{ display:grid; grid-template-columns:1fr 1fr; column-gap:var(--s-5); margin:0; }
+.brief-point{ border-top:1px solid var(--line); padding:var(--s-3) 0 var(--s-4); }
+.brief-point:nth-child(-n+2){ border-top:none; padding-top:0; }
+.brief-point dt{ color:var(--muted); font-size:var(--t-sm); font-stretch:var(--cond);
+  font-weight:500; }
+.brief-point .v{ display:block; color:var(--ink); font-stretch:var(--semi); font-weight:600;
+  font-size:var(--t-lg); font-variant-numeric:tabular-nums; margin:var(--s-0) 0 var(--s-1); }
+.brief-point dd{ margin:0; color:var(--muted); font-size:var(--t-sm); line-height:1.45; }
+
+/* ------------------------------------------------------------------ */
+/* Journal du ciel : une colonne de lecture, sources repliees dessous   */
+/* ------------------------------------------------------------------ */
+/* Lecture d'un graphique par Claude : bleu = redige par un modele. */
+.lecture{ border-left:2px solid var(--ai); padding:var(--s-1) 0 var(--s-1) var(--s-3);
+  margin:0 0 var(--s-4); max-width:72ch; }
+.lecture .byline{ font-size:var(--t-xs); margin:0 0 var(--s-1); }
+.lecture ul{ margin:0; padding-left:1.1em; }
+.lecture li{ margin:0 0 var(--s-1); line-height:1.5; }
+.lecture-note{ color:var(--dim); font-size:var(--t-xs); margin:var(--s-1) 0 0; }
+.sante-ia{ border-left:2px solid var(--ai); padding:var(--s-1) 0 var(--s-1) var(--s-3); margin:var(--s-3) 0 var(--s-1); }
+.sante-ia p{ margin:0 0 var(--s-1); line-height:1.5; max-width:72ch; }
+
+.ecart-meteo{ display:block; margin-top:var(--s-1); color:var(--text); }
+
+.journal{ max-width:68ch; margin:var(--s-4) 0 var(--s-6); }
+.journal-date{ color:var(--ai); font-size:var(--t-sm); font-weight:600; margin:0 0 var(--s-2); }
+.journal-titre{ font-stretch:var(--semi); font-weight:650; font-size:var(--t-xl);
+  line-height:1.15; letter-spacing:-0.02em; color:var(--ink); margin:0 0 var(--s-3); }
+.journal-chapeau{ color:var(--text); font-size:var(--t-md); line-height:1.5; margin:0 0 var(--s-5); }
+.journal-par{ border-top:1px solid var(--line); padding:var(--s-3) 0 var(--s-2); }
+.journal-inter{ font-stretch:var(--cond); font-weight:600; font-size:var(--t-sm);
+  color:var(--muted); margin:0 0 var(--s-1); padding:0; }
+.journal-par p{ margin:0 0 var(--s-2); line-height:1.55; }
+.journal-sources summary{ cursor:pointer; color:var(--ai); font-size:var(--t-xs);
+  list-style-position:inside; }
+.journal-sources summary:focus-visible{ outline:2px solid var(--ai); outline-offset:2px; }
+.journal-sources .src{ margin:var(--s-2) 0 var(--s-3); }
+.journal-sources .src-titre{ font-size:var(--t-xs); color:var(--muted); margin:0 0 var(--s-1); }
+.journal-sources pre{ font-size:11px; line-height:1.4; max-height:16rem; overflow:auto;
+  background:var(--ai-soft); padding:var(--s-2); margin:0 0 var(--s-2); }
+.src-table{ display:block; max-width:100%; overflow-x:auto; border-collapse:collapse; font-size:var(--t-xs); font-variant-numeric:tabular-nums; }
+.src-table th, .src-table td{ border:none; border-bottom:1px solid var(--line);
+  padding:2px var(--s-2) 2px 0; text-align:left; vertical-align:top; }
+.src-table th{ color:var(--muted); font-weight:500; }
+.journal-note{ color:var(--dim); font-size:var(--t-xs); line-height:1.45;
+  border-top:1px solid var(--line); padding-top:var(--s-3); margin:var(--s-2) 0 0; }
+
+/* ------------------------------------------------------------------ */
+/* Elements Streamlit                                                  */
+/* ------------------------------------------------------------------ */
+hr{ border:none; height:1px; background:var(--line); margin:var(--s-6) 0; }
+
+/* Pas de barre laterale : filtres et reglages vivent pres de ce qu'ils
+   touchent. Le bouton de repli que Streamlit garde affiche est masque. */
+[data-testid="stSidebarCollapsedControl"], [data-testid="stExpandSidebarButton"]{ display:none; }
+
+/* -- Filtres du releve, au-dessus de la carte ---------------------------
+   Des pastilles a coins francs, comme les cases d'une legende de carte ;
+   la valeur choisie prend l'encre magenta de la donnee. Les listes longues
+   sont des champs soulignes, sans boite. */
+.st-key-filtres{ gap:var(--s-3); margin-bottom:var(--s-4); }
+.st-key-filtres [data-testid="stWidgetLabel"] p{
+  font-size:var(--t-xs); font-stretch:88%; color:var(--muted); font-weight:500;
+}
+.st-key-filtres button[data-variant="pills"]{
+  border-radius:2px; min-height:0; padding:3px 10px; font-size:var(--t-sm);
+  font-stretch:92%; background:transparent; border:1px solid var(--line-strong); color:var(--ink);
+}
+.st-key-filtres button[data-variant="pills"]:hover{ border-color:var(--ink); color:var(--ink); }
+.st-key-filtres button[data-variant="pills"][aria-checked="true"]{
+  background:var(--accent-soft); border-color:var(--accent); color:var(--accent); font-weight:600;
+}
+.st-key-filtres .react-aria-ComboBox > [role="group"]{
+  background:transparent; border:none; border-bottom:1px solid var(--line-strong);
+  border-radius:0; padding-left:0;
+}
+.st-key-filtres .react-aria-ComboBox > [role="group"]:hover,
+.st-key-filtres .react-aria-ComboBox > [role="group"]:focus-within{ border-bottom-color:var(--ink); }
+
+/* Actions secondaires ("Retirer les filtres", "Nouvelle conversation") : un lien
+   d'encre bleue, pas un bouton de plus a cote des filtres. */
+.st-key-filtres_raz .stButton > button, .st-key-copilote_raz .stButton > button,
+[class*="st-key-deroute_"] .stButton > button,
+.st-key-fiche_fermer .stButton > button{
+  background:transparent; border:none; padding:0; min-height:0; color:var(--ai);
+  font-weight:500; text-decoration:underline; text-underline-offset:3px;
+}
+.st-key-filtres_raz .stButton > button:hover, .st-key-copilote_raz .stButton > button:hover,
+.st-key-fiche_fermer .stButton > button:hover{ color:var(--accent); background:transparent; }
+
+/* Depart et arrivee dans la fiche : deux codes d'aeroport et, entre eux,
+   le trajet, trait plein pour la part parcourue, l'avion en losange. */
+.itineraire{ display:flex; align-items:center; gap:var(--s-3); margin:var(--s-2) 0 var(--s-1); }
+.itineraire .bout{ display:flex; flex-direction:column; min-width:0; }
+.itineraire .bout.arrivee{ text-align:right; }
+.itineraire .bout b{ font-size:var(--t-lg); font-stretch:112%; color:var(--ink); line-height:1.1; }
+.itineraire .bout span{ font-size:var(--t-xs); color:var(--muted); white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis; max-width:16ch; }
+.itineraire .trajet{ position:relative; flex:1; height:2px; background:var(--line-strong); }
+.itineraire .trajet span{ position:absolute; left:0; top:0; height:2px; background:var(--accent); }
+.itineraire .trajet i{ position:absolute; top:50%; width:9px; height:9px; background:var(--accent);
+  transform:translate(-50%,-50%) rotate(45deg); }
+
+/* Comparaison aux habitudes : une phrase, puis une jauge. La plage
+   habituelle en gris, la normale en trait d'encre, la mesure en losange
+   magenta, comme l'avion sur la barre d'itineraire. */
+.habitude-phrase{ font-size:var(--t-md); max-width:70ch; margin:0 0 var(--s-3); }
+.jauge{ position:relative; height:18px; max-width:560px; margin:0 0 var(--s-2);
+  border-bottom:1px solid var(--line-strong); }
+.jauge .plage{ position:absolute; top:5px; height:8px; background:var(--line); }
+.jauge .normale{ position:absolute; top:1px; width:2px; height:16px; background:var(--ink);
+  transform:translateX(-1px); }
+.jauge .mesure{ position:absolute; top:4px; width:10px; height:10px; background:var(--accent);
+  transform:translateX(-50%) rotate(45deg); }
+.habitude-liste{ list-style:none; padding:0; margin:var(--s-2) 0; }
+.habitude-liste li{ padding:var(--s-1) 0; border-bottom:1px solid var(--line); }
+.habitude-liste .lieu{ color:var(--muted); }
+.habitude-liste .plus{ color:var(--accent); }
+.habitude-liste .moins{ color:var(--ai); }
+.deroute{ margin:var(--s-2) 0 0; }
+
+/* Vols : un code plein est vu au sol, un code estompe est deduit. */
+.rotations{ list-style:none; padding:0; margin:var(--s-2) 0 var(--s-1); }
+.rotations li{ display:flex; gap:var(--s-3); align-items:baseline; padding:var(--s-1) 0;
+  border-bottom:1px solid var(--line); font-size:var(--t-sm); }
+.rotations .etape{ min-width:9ch; white-space:nowrap; font-stretch:112%; }
+.rotations .etape b{ color:var(--ink); }
+.rotations .quand{ color:var(--muted); flex:1; }
+.rotations .duree{ white-space:nowrap; }
+.rotations .deduit, .liaisons .deduit{ color:var(--muted); font-weight:500; }
+.rotations .inconnu{ color:var(--muted); }
+.rotations .en-cours{ color:var(--accent); font-weight:600; }
+table.liaisons{ width:100%; border-collapse:collapse; font-size:var(--t-sm); border:0; }
+table.liaisons td{ padding:var(--s-1) var(--s-2) var(--s-1) 0; border:0;
+  border-bottom:1px solid var(--line); vertical-align:middle; background:none; }
+.liaisons .etape{ white-space:nowrap; font-stretch:112%; color:var(--ink); font-weight:600; }
+.liaisons .villes{ color:var(--muted); }
+.liaisons .nombre{ text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.liaisons .barre{ width:28%; }
+.liaisons .barre span{ display:block; height:6px; background:var(--accent); border-radius:1px; }
+
+.copilote-quota{ color:var(--muted); font-size:var(--t-sm); margin:0 0 var(--s-5); }
+
+[data-testid="stDataFrame"]{ border:1px solid var(--line); border-radius:var(--r); overflow:hidden; }
+/* La mer est le fond du conteneur, en CSS : elle bascule avec le theme a
+   l'instant meme, avant que deck.gl ne redessine les terres. */
+[data-testid="stDeckGlJsonChart"]{ border:1px solid var(--ink); background:var(--eau); }
+
+.stButton>button{
+  background:var(--raised); border:1px solid var(--line-strong); color:var(--ink);
+  font-weight:600; font-size:var(--t-sm); border-radius:var(--r);
+  padding:var(--s-2) var(--s-4);
+}
+.stButton>button:hover{ border-color:var(--ink); color:var(--ink); background:var(--raised); }
+.stButton>button:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
+
+[data-testid="stAlert"]{ border-radius:var(--r); }
+[data-testid="stCaptionContainer"] p{
+  color:var(--muted); font-size:var(--t-sm); line-height:1.5; max-width:96ch;
+}
+[data-testid="stCaptionContainer"] code{
+  font-size:var(--t-xs); color:var(--ink); background:var(--code-bg);
+  padding:var(--s-0) var(--s-1); border-radius:var(--r);
+}
+[data-testid="stElementToolbar"]{ display:none; }
+
+/* Onglets : un souligne magenta sous l'onglet actif, rien d'autre. */
+[data-testid="stTabs"] [role="tablist"]{
+  gap:var(--s-5); border-bottom:1px solid var(--line); margin-bottom:var(--s-5);
+}
+[data-testid="stTabs"] [role="tab"]{
+  font-stretch:var(--semi); font-weight:600; font-size:var(--t-base);
+  color:var(--muted); padding:var(--s-2) 0; background:none;
+}
+[data-testid="stTabs"] [role="tab"] p{ font-size:var(--t-base); }
+[data-testid="stTabs"] [role="tab"]:hover{ color:var(--ink); }
+[data-testid="stTabs"] [role="tab"][aria-selected="true"]{ color:var(--ink); }
+[data-testid="stTabs"] [data-baseweb="tab-highlight"]{ background:var(--accent); height:3px; }
+[data-testid="stTabs"] [data-baseweb="tab-border"]{ background:transparent; }
+
+[data-testid="stExpander"] details{
+  border:1px solid var(--line); border-radius:var(--r); background:var(--surface);
+}
+[data-testid="stExpander"] summary p{ font-weight:600; font-size:var(--t-sm); color:var(--ink); }
+
+/* Navigation en tete : souligne magenta sur la page courante. */
+[data-testid="stTopNavLink"], [data-testid="stNavLink"]{ border-radius:var(--r); }
+[data-testid="stTopNavLink"][aria-current="page"],
+[data-testid="stNavLink"][aria-current="page"]{
+  background:none; box-shadow:inset 0 -2px 0 var(--accent); border-radius:0;
+}
+
+/* Signes de la plateforme : ils annoncent le framework avant le projet. */
+[data-testid="stDecoration"]{ display:none; }
+[data-testid="stStatusWidget"]{ display:none; }
+[data-testid="stAppViewBlockContainer"] > div:empty{ display:none; }
+.viewerBadge_container__1QSob,
+[class*="viewerBadge"]{ display:none !important; }
+
+/* ------------------------------------------------------------------ */
+/* Pages Copilote et Architecture                                      */
+/* ------------------------------------------------------------------ */
+.page-head{ margin:0 0 var(--s-7); padding-bottom:var(--s-5); border-bottom:2px solid var(--ink); }
+.page-title{
+  font-stretch:var(--wide); font-weight:650; font-size:2.75rem; line-height:1.06;
+  letter-spacing:-0.025em; color:var(--ink); margin:0 0 var(--s-3); max-width:22ch;
+}
+.page-lede{ color:var(--muted); font-size:var(--t-md); line-height:1.55; margin:0; max-width:64ch; }
+.page-note{
+  border-left:3px solid var(--line-strong); background:var(--surface);
+  padding:var(--s-3) var(--s-4); margin:0 0 var(--s-6); max-width:76ch;
+  color:var(--muted); font-size:var(--t-sm);
+}
+.page-note b{ color:var(--ink); }
+.page-note code, .panel code{ font-size:var(--t-xs); background:var(--code-bg); color:var(--ink);
+  padding:var(--s-0) var(--s-1); border-radius:var(--r); }
+.list-label{ font-weight:600; font-size:var(--t-sm); color:var(--muted); margin:0 0 var(--s-1); }
+
+/* Questions proposees : une liste a filets, pas une grille de cartes. */
+[class*="st-key-suggestion_"] button{
+  background:none; border:none; border-top:1px solid var(--line); border-radius:0;
+  justify-content:flex-start; align-items:flex-start; text-align:left;
+  min-height:0; padding:var(--s-3) 0 var(--s-4); color:var(--ink); font-weight:400;
+}
+[class*="st-key-suggestion_"] button > div,
+[class*="st-key-suggestion_"] button > div > span,
+[class*="st-key-suggestion_"] button [data-testid="stMarkdownContainer"]{
+  width:100%; justify-content:flex-start; text-align:left;
+}
+[class*="st-key-suggestion_"] button p{ text-align:left; font-size:var(--t-base); line-height:1.45; }
+/* La question entiere : Streamlit coupe les libelles de bouton a une ligne. */
+[class*="st-key-suggestion_"] button :is(div, span, p){
+  white-space:normal; overflow:visible; text-overflow:clip; }
+[class*="st-key-suggestion_"] button strong{
+  display:block; color:var(--muted); font-size:var(--t-sm); font-weight:500;
+  font-stretch:var(--cond); margin-bottom:var(--s-1);
+}
+[class*="st-key-suggestion_"] button:hover:not(:disabled){
+  background:none; border-top-color:var(--ink); color:var(--accent);
+}
+[class*="st-key-suggestion_"] button:hover:not(:disabled) p{ color:var(--accent); }
+
+/* Un echange : la question composee comme un intertitre, la reponse en
+   texte courant, signee en bleu. */
+.turn-q{
+  font-stretch:var(--semi); font-weight:620; font-size:var(--t-lg); line-height:1.25;
+  letter-spacing:-0.01em; color:var(--ink);
+  border-top:1px solid var(--line); padding-top:var(--s-4); margin:var(--s-6) 0 var(--s-2);
+}
+.turn-meta{ color:var(--dim); font-size:var(--t-xs); font-variant-numeric:tabular-nums;
+  margin:var(--s-3) 0 var(--s-3); }
+.turn-error{ color:var(--err); border-left:3px solid var(--err); padding:var(--s-2) var(--s-3);
+  margin:0 0 var(--s-3); }
+[data-testid="stChatMessage"]{ background:transparent; padding:0; gap:0; }
+[data-testid="stChatMessageAvatarUser"],
+[data-testid="stChatMessageAvatarAssistant"],
+[data-testid="stChatMessageAvatarCustom"]{ display:none; }
+[data-testid="stChatInput"]{
+  border-radius:var(--r) !important; border:1px solid var(--ink) !important;
+  background:var(--raised) !important;
+}
+[data-testid="stBottomBlockContainer"]{ background:var(--bg); max-width:1280px; margin:0 auto; }
+
+/* Demarche de l'agent : une suite reelle d'actions, donc numerotee. */
+.step{
+  display:grid; grid-template-columns:2ch 10rem minmax(0,1fr) auto; gap:var(--s-3);
+  align-items:baseline; border-top:1px solid var(--line);
+  padding:var(--s-2) 0; margin-top:var(--s-3); font-size:var(--t-sm);
+}
+.step-n, .step-time{ color:var(--dim); font-variant-numeric:tabular-nums; }
+.step-label{ font-weight:600; color:var(--ink); }
+.step.err .step-label{ color:var(--err); }
+.step-detail{ color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.thinking-label{ font-weight:600; font-size:var(--t-sm); color:var(--muted); margin-bottom:var(--s-1); }
+.thinking{
+  color:var(--muted); font-size:var(--t-sm); white-space:pre-wrap; max-height:220px; overflow:auto;
+  border-left:2px solid var(--line-strong); padding-left:var(--s-3); margin-bottom:var(--s-3);
+}
+
+/* Architecture */
+.arch-wrap{ background:var(--raised); border:1px solid var(--line); padding:var(--s-5);
+  margin:0 0 var(--s-7); overflow-x:auto; }
+.arch{ width:100%; min-width:760px; height:auto; display:block; }
+.panel{ border-top:1px solid var(--ink); padding-top:var(--s-3); margin-bottom:var(--s-5); }
+.panel-title{ font-stretch:var(--semi); font-weight:650; font-size:var(--t-md); color:var(--ink);
+  margin:0 0 var(--s-3); }
+.panel p, .panel li{ color:var(--muted); font-size:var(--t-sm); }
+.panel ul{ margin:0; padding-left:var(--s-4); }
+.panel li{ margin-bottom:var(--s-2); }
+.panel li b{ color:var(--ink); font-weight:600; }
+.section-title{ font-stretch:var(--semi); font-weight:650; font-size:var(--t-lg); color:var(--ink);
+  border-top:1px solid var(--ink); padding-top:var(--s-3); margin:var(--s-6) 0 var(--s-4); }
+
+/* ------------------------------------------------------------------ */
+/* Ecarts a la normale (calcul statistique, encre de donnee)           */
+/* ------------------------------------------------------------------ */
+.ecarts{
+  display:grid; grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:var(--s-6);
+  margin:0 0 var(--s-6); padding-top:var(--s-4); border-top:1px solid var(--ink);
+}
+.ecarts .byline{ color:var(--muted); }
+.ecart-list{ list-style:none; margin:0; padding:0; }
+.ecart{
+  display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:var(--s-4);
+  border-top:1px solid var(--line); padding:var(--s-3) 0;
+}
+.ecart:first-child{ border-top:none; padding-top:0; }
+.ecart-nom{ color:var(--ink); font-weight:600; font-stretch:var(--semi); }
+.ecart-lieu{ color:var(--dim); font-size:var(--t-sm); font-stretch:var(--cond); }
+.ecart-detail{ grid-column:1 / -1; color:var(--muted); font-size:var(--t-sm); line-height:1.45; }
+.ecart-val{ font-stretch:var(--semi); font-weight:650; font-size:var(--t-lg);
+  font-variant-numeric:tabular-nums; text-align:right; line-height:1.1; }
+.ecart-val.haut{ color:var(--accent); }
+.ecart-val.bas{ color:var(--ink); }
+.ecart-val small{ display:block; font-size:var(--t-xs); font-weight:500; color:var(--dim);
+  font-stretch:var(--cond); }
+
+/* ------------------------------------------------------------------ */
+/* Petits ecrans                                                       */
+/* ------------------------------------------------------------------ */
+@media (max-width: 640px){
+  .block-container{ padding-top:calc(60px + var(--s-4)); padding-left:var(--s-3); padding-right:var(--s-3); }
+  .lead-title{ font-size:2.125rem; }
+  .page-title{ font-size:var(--t-xl); }
+  h2{ font-size:var(--t-md) !important; }
+  .kpi-band{ grid-template-columns:1fr; }
+  .kpi-band .card-grid{ border-left:none; border-top:1px solid var(--line); }
+  .card-grid{ grid-template-columns:repeat(2,1fr); }
+  .card-grid > .card:nth-child(3){ border-left:none; padding-left:0; }
+  .card-grid > .card:nth-child(n+3){ border-top:1px solid var(--line); }
+  .kpi-band .card-grid > .card:first-child{ padding-left:0; }
+  .card-value{ font-size:var(--t-lg); }
+  .card-value-sm{ font-size:var(--t-md); }
+  .brief, .ecarts{ grid-template-columns:1fr; gap:var(--s-4); }
+  .brief-points{ grid-template-columns:1fr; }
+  .brief-point:nth-child(2){ border-top:1px solid var(--line); padding-top:var(--s-3); }
+  [data-testid="stDataFrame"]{ overflow-x:auto; }
+  [data-testid="stTabs"] [role="tablist"]{ overflow-x:auto; flex-wrap:nowrap; gap:var(--s-4); }
+  [data-testid="stTabs"] [role="tab"]{ white-space:nowrap; }
+  .step{ grid-template-columns:2ch minmax(0,1fr) auto; }
+  .step-detail{ display:none; }
+}
+@media (prefers-reduced-motion: reduce){
+  *{ transition:none !important; animation:none !important; }
+}
+/* Pendant un rejeu, Streamlit passe chaque element deja affiche a un tiers
+   d'opacite jusqu'a ce qu'il soit redessine. Ici les donnees affichees restent
+   justes tant que les nouvelles n'ont pas remplace les anciennes : la page
+   reste lisible et l'element se met a jour sur place. Le temoin d'activite de
+   Streamlit, en haut a droite, signale toujours qu'un calcul est en cours. */
+.stElementContainer[data-stale="true"]{ opacity:1 !important; transition:none !important; }
+
+/* ------------------------------------------------------------------ */
+/* Le HALL DE DEPARTS                                                  */
+/* ------------------------------------------------------------------ */
+/* Trois pieces empruntees a l'aerogare, et a elle seule : les volets du
+   tableau Solari pour le chiffre du releve, le tableau des departs pour
+   le sommaire, un bandeau d'embarquement qui suit le lecteur. Le tableau
+   est la seule surface sombre de la page claire : c'est la piece forte,
+   tout le reste garde la carte aeronautique. */
+:root{
+  --board:      #16212C;
+  --board-cell: #22303B;
+  --board-ink:  #F2F4F1;
+  --board-dim:  #A9B4BC;
+  --board-hot:  #F08DBB;
+  --board-line: #2E3D49;
+}
+html[data-skytrace="dark"]{
+  --board:      #070D13;
+  --board-cell: #15212B;
+  --board-line: #22303B;
+}
+
+/* -- Tableau des departs : le sommaire du projet ----------------------- */
+.departs{ background:var(--board); color:var(--board-ink); border-radius:6px;
+  padding:var(--s-5) var(--s-5) var(--s-3); margin:var(--s-6) 0 var(--s-7); }
+.departs-tete{ display:flex; align-items:baseline; justify-content:space-between;
+  flex-wrap:wrap; gap:var(--s-2) var(--s-5); margin:0 0 var(--s-4); }
+.departs-titre{ font-stretch:var(--wide); font-weight:750; font-size:var(--t-xl);
+  letter-spacing:-0.02em; line-height:1; color:var(--board-ink); margin:0; }
+.departs-chapeau{ color:var(--board-dim); font-size:var(--t-sm); margin:0; max-width:56ch; }
+.departs-cols, .depart{
+  display:grid; grid-template-columns:minmax(11rem,15rem) minmax(0,1fr) 9.5rem;
+  column-gap:var(--s-5); align-items:center;
+}
+.departs-cols{ color:var(--board-dim); font-size:var(--t-xs); font-stretch:var(--cond);
+  padding:0 var(--s-2) var(--s-2); border-bottom:1px solid var(--board-line); }
+.departs-groupe{ color:var(--board-dim); font-size:var(--t-xs); font-stretch:var(--cond);
+  padding:var(--s-4) var(--s-2) var(--s-1); margin:0; }
+a.depart{
+  padding:var(--s-2); border-bottom:1px solid var(--board-line);
+  color:var(--board-ink) !important; text-decoration:none !important; border-radius:3px;
+}
+.depart .dest{
+  position:relative; display:block; padding:var(--s-2) var(--s-3);
+  background:var(--board-cell); border-radius:3px;
+  font-stretch:var(--semi); font-weight:700; font-size:var(--t-md); line-height:1.2;
+  transform-origin:50% 50%; isolation:isolate;
+}
+/* La charniere passe DERRIERE les lettres : devant, elle se lirait barree. */
+.depart .dest::after{ content:""; position:absolute; left:0; right:0; top:50%; height:1px;
+  background:var(--board); z-index:-1; }
+.depart .voir{ color:var(--board-dim); font-size:var(--t-sm); line-height:1.45; }
+.depart .voir b{ color:var(--board-ink); font-weight:600; font-variant-numeric:tabular-nums; }
+.depart .porte{ justify-self:end; font-size:var(--t-sm); font-weight:600;
+  color:var(--board-dim); white-space:nowrap; }
+a.depart:hover, a.depart:focus-visible{ background:rgba(240,141,187,0.10); }
+a.depart:hover .porte, a.depart:focus-visible .porte{ color:var(--board-hot); }
+a.depart:hover .dest, a.depart:focus-visible .dest{ animation:volet-bascule 320ms ease-out; }
+a.depart:focus-visible{ outline:2px solid var(--board-hot); outline-offset:-2px; }
+@keyframes volet-bascule{ 0%{ transform:rotateX(0); } 45%{ transform:rotateX(-80deg); }
+  100%{ transform:rotateX(0); } }
+
+/* -- Bandeau d'embarquement : il suit le lecteur une fois le tableau passe */
+.dock{
+  position:fixed; left:50%; bottom:var(--s-4); z-index:999990;
+  transform:translate(-50%, calc(100% + var(--s-5))); transition:transform 260ms ease;
+  display:flex; align-items:center; gap:var(--s-1); max-width:calc(100vw - var(--s-5));
+  overflow-x:auto; scrollbar-width:none; padding:var(--s-1);
+  background:var(--board); border:1px solid var(--board-line); border-radius:8px;
+  box-shadow:0 12px 32px rgba(9,18,26,.28);
+}
+.dock::-webkit-scrollbar{ display:none; }
+.dock.visible{ transform:translate(-50%, 0); }
+.dock a{ flex:none; padding:var(--s-2) var(--s-3); border-radius:5px; white-space:nowrap;
+  color:var(--board-dim) !important; text-decoration:none !important;
+  font-size:var(--t-sm); font-weight:600; font-stretch:var(--semi); }
+.dock a:hover{ color:var(--board-ink) !important; background:var(--board-cell); }
+.dock a[aria-current="true"]{ color:var(--board-ink) !important; background:var(--board-cell);
+  box-shadow:inset 0 -2px 0 var(--board-hot); }
+.dock a:focus-visible{ outline:2px solid var(--board-hot); outline-offset:1px; }
+.dock .dock-nom{ color:var(--board-ink) !important; font-stretch:var(--wide); font-weight:800; }
+.dock .dock-sep{ flex:none; width:1px; align-self:stretch; margin:var(--s-1) var(--s-1);
+  background:var(--board-line); }
+.dock a.dock-chercher{ color:var(--board-ink) !important; }
+/* Trop etroit pour tout montrer, le bandeau defile : la recherche, elle,
+   reste collee au bord, sans quoi rien ne disait qu'elle existe. */
+@media (max-width: 1330px){
+  .dock{ padding-right:0; }
+  .dock a.dock-chercher{ position:sticky; right:0; padding-right:var(--s-4); border-radius:0;
+    background:var(--board); box-shadow:-14px 0 14px var(--board); }
+  .dock a.dock-chercher:hover{ background:var(--board-cell); }
+}
+/* Sur un ecran de 1280, tout tient en serrant un peu les liens. */
+@media (min-width: 1200px) and (max-width: 1330px){
+  .dock a{ padding-left:9px; padding-right:9px; }
+}
+/* Sur telephone : pas de clavier, donc pas de raccourci ; et la place va aux
+   rubriques plutot qu'au nom du site. */
+@media (max-width: 640px){
+  .dock kbd, .dock .dock-nom, .dock .dock-nom + .dock-sep{ display:none; }
+}
+.departs-chercher{ display:inline-flex; align-items:center; gap:var(--s-2);
+  color:var(--board-ink) !important; text-decoration:none !important;
+  font-size:var(--t-sm); font-weight:600; padding:var(--s-1) var(--s-3);
+  border:1px solid var(--board-line); border-radius:5px; }
+.departs-chercher:hover{ background:var(--board-cell); }
+.departs-chercher:focus-visible{ outline:2px solid var(--board-hot); outline-offset:2px; }
+.dock kbd, .departs-chercher kbd, .palette kbd{
+  font-family:inherit; font-size:var(--t-xs); font-weight:600; color:var(--board-dim);
+  border:1px solid var(--board-line); border-radius:3px; padding:0 var(--s-1);
+  margin-left:var(--s-1); background:transparent; }
+
+/* -- Palette : Ctrl K, ou /, ouvre une recherche sur toutes les rubriques */
+.palette{ position:fixed; inset:0; z-index:999995; display:flex; justify-content:center;
+  align-items:flex-start; padding:14vh var(--s-4) var(--s-4);
+  background:rgba(7,13,19,.55); backdrop-filter:blur(3px); }
+.palette[hidden]{ display:none; }
+.palette-boite{ width:min(640px, 100%); background:var(--board); color:var(--board-ink);
+  border:1px solid var(--board-line); border-radius:10px; overflow:hidden;
+  box-shadow:0 24px 64px rgba(0,0,0,.45); animation:palette-entree 140ms ease-out; }
+@keyframes palette-entree{ from{ opacity:0; transform:translateY(-6px) scale(.985); } }
+.palette input{ width:100%; box-sizing:border-box; border:0; outline:none;
+  background:transparent; color:var(--board-ink); font:inherit; font-size:var(--t-lg);
+  font-stretch:var(--semi); padding:var(--s-4) var(--s-5);
+  border-bottom:1px solid var(--board-line); }
+.palette input::placeholder{ color:var(--board-dim); }
+.palette ul{ list-style:none; margin:0; padding:var(--s-2); max-height:min(56vh, 460px);
+  overflow-y:auto; }
+.palette li{ display:grid; grid-template-columns:minmax(8rem, 11rem) minmax(0,1fr) auto;
+  gap:var(--s-4); align-items:baseline; padding:var(--s-2) var(--s-3); border-radius:6px;
+  cursor:pointer; }
+.palette li[aria-selected="true"]{ background:var(--board-cell);
+  box-shadow:inset 2px 0 0 var(--board-hot); }
+.palette .p-nom{ font-weight:700; font-stretch:var(--semi); }
+.palette .p-voir{ color:var(--board-dim); font-size:var(--t-sm); line-height:1.4;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.palette .p-genre{ color:var(--board-dim); font-size:var(--t-xs); }
+.palette .p-vide{ display:block; color:var(--board-dim); cursor:default; }
+.palette-pied{ margin:0; padding:var(--s-2) var(--s-5) var(--s-3); color:var(--board-dim);
+  font-size:var(--t-xs); border-top:1px solid var(--board-line); }
+@media (max-width: 640px){
+  .palette{ padding-top:var(--s-5); }
+  .palette li{ grid-template-columns:minmax(0,1fr) auto; }
+  .palette .p-voir{ grid-column:1 / -1; grid-row:2; white-space:normal; }
+}
+
+/* Les pastilles de filtre passent a la ligne : elles defilaient dans une
+   rangee sans barre, et « inconnu » restait hors de vue. */
+.st-key-filtres [data-testid="stButtonGroup"] [role="radiogroup"],
+.st-key-filtres [data-testid="stButtonGroup"] [role="group"]{
+  flex-wrap:wrap; overflow:visible; -webkit-mask-image:none; mask-image:none; }
+
+/* Un saut vers les onglets ou le titre s'arrete sous l'en-tete fixe. */
+[data-testid="stTabs"], .st-key-ciel, .st-key-fiche_globe{ scroll-margin-top:84px; }
+/* Le bandeau ne doit jamais masquer le bas de la page. */
+.block-container{ padding-bottom:calc(var(--s-7) + 56px); }
+
+@media (max-width: 640px){
+  .departs{ padding:var(--s-4) var(--s-3) var(--s-2); margin-left:calc(-1 * var(--s-1));
+    margin-right:calc(-1 * var(--s-1)); }
+  .departs-cols{ display:none; }
+  .depart{ grid-template-columns:minmax(0,1fr) auto; row-gap:var(--s-2); }
+  .depart .voir{ grid-column:1 / -1; grid-row:2; }
+}
+@media (prefers-reduced-motion: reduce){
+  .dock{ transition:none; }
+  .palette-boite{ animation:none; }
+}

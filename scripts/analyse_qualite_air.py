@@ -183,11 +183,8 @@ def fmt_p(e) -> str:
     return "< 0.001" if e.p_value < 0.001 else f"{e.p_value:.3f}"
 
 
-def write_report(panel: pd.DataFrame, results: dict, per_ap: pd.DataFrame) -> None:
-    no2 = results["no2_ugm3"]
+def _donnees(panel: pd.DataFrame) -> list[str]:
     span = f"{panel['activity_hour'].min()} -> {panel['activity_hour'].max()}"
-    neg = (per_ap["r"] < 0).sum()
-
     lines = []
     lines.append("# Le trafic aerien se lit-il dans le NO2 au sol ?")
     lines.append("")
@@ -209,6 +206,12 @@ def write_report(panel: pd.DataFrame, results: dict, per_ap: pd.DataFrame) -> No
         "precision augmentera avec le temps."
     )
     lines.append("")
+    return lines
+
+
+def _resultat(no2: dict, per_ap: pd.DataFrame) -> list[str]:
+    neg = (per_ap["r"] < 0).sum()
+    lines = []
     lines.append("## Resultat")
     lines.append("")
     lines.append(
@@ -248,6 +251,12 @@ def write_report(panel: pd.DataFrame, results: dict, per_ap: pd.DataFrame) -> No
     lines.append("")
     lines.append("![Trafic vs NO2](img/analyse_trafic_qualite_air.png)")
     lines.append("")
+    return lines
+
+
+def _interpretation(no2: dict) -> list[str]:
+    inc = no2["incertitude"]
+    lines = []
     lines.append("## Interpretation")
     lines.append("")
     lines.append(
@@ -299,7 +308,12 @@ def write_report(panel: pd.DataFrame, results: dict, per_ap: pd.DataFrame) -> No
     )
     lines.append("- L'activite est inferee de la couverture ADS-B, inegale selon les zones.")
     lines.append("")
+    return lines
 
+
+def write_report(panel: pd.DataFrame, results: dict, per_ap: pd.DataFrame) -> None:
+    no2 = results["no2_ugm3"]
+    lines = _donnees(panel) + _resultat(no2, per_ap) + _interpretation(no2)
     REPORT.write_text("\n".join(lines), encoding="utf-8", newline="\n")
 
 

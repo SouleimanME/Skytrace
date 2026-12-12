@@ -6,10 +6,9 @@ import re
 import sys
 from pathlib import Path
 
-RACINE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(RACINE / "dashboard"))
+import memoire
 
-import memoire  # noqa: E402
+RACINE = Path(__file__).resolve().parents[1]
 
 
 class Journal(list):
@@ -70,7 +69,8 @@ def test_l_allocateur_et_la_restitution_ne_levent_jamais():
 def test_toute_base_ouverte_par_le_site_a_un_plafond():
     """Sans reglage, DuckDB prend 80 % de la memoire de la machine HOTE."""
     for fichier in (
-        "dashboard/app.py",
+        "dashboard/socle/entrepot.py",
+        "dashboard/socle/reconstruction.py",
         "src/skytrace/agent/sql.py",
         "src/skytrace/agent/isole.py",
         "src/skytrace/donnees_ouvertes.py",

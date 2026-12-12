@@ -6,12 +6,7 @@ compagnies viennent de l'exterieur, et ils doivent arriver echappes.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
-
-import hall  # noqa: E402
+import hall
 
 
 def test_apercus_echappe_les_noms_de_compagnies():

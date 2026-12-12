@@ -19,12 +19,13 @@ Lancement : `skytrace dashboard` (ou `streamlit run dashboard/app.py`).
 
 from __future__ import annotations
 
+import dataclasses
 import html
 import json
 import math
 import os
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -76,7 +77,7 @@ import ciel  # noqa: E402
 import couches  # noqa: E402
 import hall  # noqa: E402
 
-from skytrace import edition, habitudes, live, meteo, routes, vols  # noqa: E402
+from skytrace import edition, habitudes, live, meteo, routes, traces, vols  # noqa: E402
 from skytrace.config import get_settings  # noqa: E402
 from skytrace.logging_conf import get_logger  # noqa: E402
 from skytrace.photos import fetch_photo, looks_military  # noqa: E402
@@ -638,7 +639,7 @@ hr{ border:none; height:1px; background:var(--line); margin:var(--s-6) 0; }
 .st-key-filtres .react-aria-ComboBox > [role="group"]:hover,
 .st-key-filtres .react-aria-ComboBox > [role="group"]:focus-within{ border-bottom-color:var(--ink); }
 
-/* Actions secondaires ("Tout afficher", "Nouvelle conversation") : un lien
+/* Actions secondaires ("Retirer les filtres", "Nouvelle conversation") : un lien
    d'encre bleue, pas un bouton de plus a cote des filtres. */
 .st-key-filtres_raz .stButton > button, .st-key-copilote_raz .stButton > button,
 [class*="st-key-deroute_"] .stButton > button,
@@ -2011,7 +2012,11 @@ def render_filters(positions: pd.DataFrame) -> None:
                 lire(dimension)
         with longues[2]:
             render_recherche_vol(apply_filters(positions))
-        if filters and st.button("Tout afficher", type="tertiary", key="filtres_raz"):
+        if filters and st.button(
+            "Retirer les filtres" if len(filters) > 1 else "Retirer le filtre",
+            type="tertiary",
+            key="filtres_raz",
+        ):
             # Effacer les cles plutot que d'y ecrire None : les widgets
             # repartent de leur valeur par defaut, sans l'avertissement
             # de Streamlit sur une valeur fixee a la fois des deux facons.
@@ -2102,7 +2107,7 @@ def aircraft_history(icao24: str) -> pd.DataFrame:
     )
 
 
-def render_history(icao24: str) -> None:
+def render_history(icao24: str, cle: str = "carte") -> None:
     """Courbe d'altitude de l'appareil, sur toute la fenêtre d'observation."""
     # Une adresse OACI 24 bits est SIX caractères hexadecimaux et rien
     # d'autre. La valeur vient d'une sélection sur la carte, donc de notre
@@ -2129,7 +2134,11 @@ def render_history(icao24: str) -> None:
     courbe.update_traces(line={"width": 2.2, "color": TOKENS["accent"]}, marker={"size": 5})
     style_fig(courbe, height=190)
     courbe.update_layout(margin={"l": 8, "r": 8, "t": 6, "b": 4}, showlegend=False)
-    graphique(courbe, "altitude_appareil", "Altitude de l'appareil sur ses derniers relevés")
+    graphique(
+        courbe,
+        "altitude_appareil" if cle == "carte" else f"altitude_appareil_{cle}",
+        "Altitude de l'appareil sur ses derniers relevés",
+    )
     st.caption(
         f"{len(historique)} relevés de cet appareil depuis le début de la "
         "collecte. Les points ne sont pas une trajectoire : entre deux "
@@ -2244,6 +2253,141 @@ def itineraire_de(avion: dict | None) -> tuple[routes.Itineraire | None, bool]:
     if trajet is None:
         return None, False
     return trajet, routes.est_coherent(trajet, avion["latitude"], avion["longitude"])
+
+
+#: Un decollage vu a plus de cette distance de tout aeroport commercial
+#: (aerodrome prive, base militaire) n'est rattache a aucun.
+RAYON_DECOLLAGE_KM = 12.0
+#: Au-dela, le depart publie n'est pas celui d'ou l'avion a ete vu decoller.
+ECART_DEPART_KM = 40.0
+#: Sous cette vitesse, une heure d'arrivee « a vitesse constante » ne veut rien dire.
+VITESSE_ESTIMATION_KT = 150
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def decollage_de(icao24: str) -> dict | None:
+    """Le decollage du vol en cours selon adsb.lol, garde dix minutes : la
+    trace est comptee dans un quota journalier (voir `traces.Budget`)."""
+    trouve = traces.decollage(traces.fetch_trace(icao24))
+    return None if trouve is None else dataclasses.asdict(trouve)
+
+
+def aeroport_proche(lat: float, lon: float, rayon_km: float = RAYON_DECOLLAGE_KM) -> dict | None:
+    """L'aeroport commercial le plus proche d'un point, s'il est dans le rayon."""
+    aeroports = aeroports_commerciaux()
+    if aeroports.empty:
+        return None
+    distances = habitudes.distances_km(
+        pd.Series([lat]).to_numpy(),
+        pd.Series([lon]).to_numpy(),
+        aeroports["latitude"].to_numpy(),
+        aeroports["longitude"].to_numpy(),
+    )[0]
+    i = int(distances.argmin())
+    if not distances[i] <= rayon_km:
+        return None
+    ligne = aeroports.iloc[i]
+    code = ligne["iata_code"] if isinstance(ligne["iata_code"], str) else ligne["icao_code"]
+    ville = ligne["municipality"] if isinstance(ligne["municipality"], str) else None
+    return {"code": str(code), "ville": ville or str(ligne["airport_label"])}
+
+
+def depart_observe(avion: dict | None) -> dict | None:
+    """Le decollage du vol en cours vu par adsb.lol, et son aeroport s'il est reconnu."""
+    icao = traces.icao_valide(avion.get("aircraft_icao24")) if avion else None
+    if not icao or avion.get("flight_phase") == "sol":
+        return None
+    trouve = decollage_de(icao)
+    if not trouve:
+        return None
+    vu = trouve["vu"]
+    return {
+        **trouve,
+        "aeroport": aeroport_proche(trouve["latitude"], trouve["longitude"]) if vu else None,
+    }
+
+
+def depart_contredit(trajet, depart: dict | None) -> bool:
+    """L'itineraire publie part-il d'ailleurs que de l'endroit du decollage vu ?"""
+    if trajet is None or not depart or not depart["vu"]:
+        return False
+    d = trajet.depart
+    ecart = routes.distance_km(depart["latitude"], depart["longitude"], d.latitude, d.longitude)
+    return ecart > ECART_DEPART_KM
+
+
+def vol_de(avion: dict | None):
+    """Itineraire publie, s'il est coherent, decollage observe, et si les deux se contredisent."""
+    trajet, coherent = itineraire_de(avion)
+    depart = depart_observe(avion)
+    contredit = depart_contredit(trajet, depart)
+    return trajet, coherent and not contredit, depart, contredit
+
+
+def arrivee_estimee(avion: dict, trajet, coherent: bool) -> datetime | None:
+    """Heure d'arrivee si l'avion garde sa vitesse : distance restante / vitesse sol."""
+    if trajet is None or not coherent or avion.get("flight_phase") == "sol":
+        return None
+    vitesse = avion.get("ground_speed_kt")
+    instant = avion.get("snapshot_at")
+    if (
+        not isinstance(vitesse, int | float)
+        or not vitesse >= VITESSE_ESTIMATION_KT
+        or instant is None
+    ):
+        return None
+    a = trajet.arrivee
+    reste = routes.distance_km(
+        float(avion["latitude"]), float(avion["longitude"]), a.latitude, a.longitude
+    )
+    depuis = pd.Timestamp(instant)
+    depuis = depuis.tz_localize(UTC) if depuis.tzinfo is None else depuis.tz_convert(UTC)
+    arrivee = depuis.to_pydatetime() + timedelta(hours=reste / (vitesse * 1.852))
+    # Deja passee : l'avion est sans doute pose, l'estimation n'apprend rien.
+    if arrivee < datetime.now(UTC) - timedelta(minutes=15):
+        return None
+    return arrivee
+
+
+def _heure(instant: datetime) -> str:
+    return f"{instant:%H} h {instant:%M} UTC"
+
+
+def _ecoule(minutes: float) -> str:
+    minutes = max(0, round(minutes))
+    return f"{minutes} min" if minutes < 60 else f"{minutes // 60} h {minutes % 60:02d}"
+
+
+def _lieu(aeroport) -> str | None:
+    """« Francfort (FRA) » pour un aeroport de `routes` ou de `aeroport_proche`."""
+    if aeroport is None:
+        return None
+    if isinstance(aeroport, dict):
+        ville, code = aeroport.get("ville"), aeroport.get("code")
+    else:
+        ville, code = aeroport.ville or aeroport.nom, aeroport.code
+    return f"{ville} ({code})" if ville else code
+
+
+def lignes_horaires(avion: dict, trajet, coherent: bool, depart: dict | None) -> dict[str, str]:
+    """Decollage et arrivee estimee, en phrases courtes ; vide si rien n'est connu."""
+    lignes: dict[str, str] = {}
+    if depart:
+        instant = depart["instant"]
+        if depart["vu"]:
+            lieu = _lieu(trajet.depart) if trajet is not None and coherent else None
+            lieu = lieu or _lieu(depart.get("aeroport"))
+            ecoule = (datetime.now(UTC) - instant).total_seconds() / 60
+            lignes["Décollage"] = (
+                f"{lieu}, " if lieu else ""
+            ) + f"{_heure(instant)}, il y a {_ecoule(ecoule)}"
+        else:
+            lignes["Suivi depuis"] = f"{_heure(instant)} (décollage non capté)"
+    arrivee = arrivee_estimee(avion, trajet, coherent)
+    if arrivee is not None:
+        lieu = _lieu(trajet.arrivee)
+        lignes["Arrivée estimée"] = f"{lieu}, vers {_heure(arrivee)}"
+    return lignes
 
 
 def calques_selection(avion: dict | None, trajet, coherent: bool) -> tuple[list, list]:
@@ -2387,8 +2531,21 @@ def _html_itineraire(avion: dict, trajet, coherent: bool) -> str | None:
     )
 
 
-def render_aircraft_card(aircraft: dict | None, trajet=None, coherent: bool = False) -> None:
-    """Fiche detaillee de l'appareil choisi (clic sur la carte ou recherche).
+def render_aircraft_card(
+    aircraft: dict | None,
+    trajet=None,
+    coherent: bool = False,
+    *,
+    depart: dict | None = None,
+    contredit: bool = False,
+    cle: str = "carte",
+) -> None:
+    """Fiche detaillee de l'appareil choisi (clic sur la carte, recherche, ou globe).
+
+    `cle` distingue la fiche du globe de celle de la carte : les deux peuvent
+    etre ouvertes ensemble, et leurs widgets ne doivent pas se confondre.
+    Seule la fiche de la carte a son bouton « Fermer » : celle du globe se
+    ferme en arretant le suivi, sur le globe.
 
     Rien ne s'affiche tant qu'aucun appareil n'est choisi : la fiche est un
     approfondissement, pas un element permanent qui occuperait la page.
@@ -2482,11 +2639,23 @@ def render_aircraft_card(aircraft: dict | None, trajet=None, coherent: bool = Fa
                 "([adsbdb](https://www.adsbdb.com)), vérifié : il passe par la position "
                 "observée. Le signal ADS-B ne transporte ni départ ni destination."
             )
+        elif trajet is not None and contredit:
+            st.caption(
+                f"L'itinéraire publié pour cet indicatif part de {html.escape(trajet.depart.code)}, "
+                "mais adsb.lol a vu l'avion décoller ailleurs : indicatif réaffecté ou base "
+                "en retard. Il n'est pas affiché."
+            )
         elif trajet is not None:
             st.caption(
                 f"L'itinéraire publié pour cet indicatif ({html.escape(trajet.depart.code)} "
                 f"vers {html.escape(trajet.arrivee.code)}) ne passe pas par la position "
                 "observée : indicatif réaffecté ou base en retard. Il n'est pas affiché."
+            )
+        elif depart and depart["vu"]:
+            st.caption(
+                "Destination inconnue : le signal ADS-B ne la transporte pas, et aucun "
+                "itinéraire n'est publié pour cet indicatif (vol privé, militaire, ou "
+                "indicatif non référencé)."
             )
         else:
             st.caption(
@@ -2494,6 +2663,29 @@ def render_aircraft_card(aircraft: dict | None, trajet=None, coherent: bool = Fa
                 "et aucun itinéraire n'est publié pour cet indicatif (vol privé, "
                 "militaire, ou indicatif non référencé)."
             )
+
+        horaires = lignes_horaires(aircraft, trajet, coherent, depart)
+        if horaires:
+            # Sans `unsafe_allow_html` : un nom de ville venu d'une source
+            # exterieure s'affiche tel quel, il ne s'execute pas.
+            st.markdown("\n".join(f"- **{k}** : {v}" for k, v in horaires.items()))
+            sources = []
+            if depart:
+                sources.append(
+                    (
+                        "décollage lu dans la trace du jour d'[adsb.lol](https://adsb.lol), "
+                        "à la minute près"
+                        if depart["vu"]
+                        else "première position de ce vol dans la trace du jour "
+                        "d'[adsb.lol](https://adsb.lol) : l'avion a décollé hors de portée "
+                        "de ses récepteurs"
+                    )
+                    + " (licence ODbL)"
+                )
+            if "Arrivée estimée" in horaires:
+                sources.append("arrivée estimée si l'avion garde sa vitesse actuelle")
+            phrase = " ; ".join(sources)
+            st.caption(phrase[0].upper() + phrase[1:] + ".")
 
         left, middle, right = st.columns(3)
         left.metric("Immatriculation", value("registration"))
@@ -2524,8 +2716,8 @@ def render_aircraft_card(aircraft: dict | None, trajet=None, coherent: bool = Fa
 
     if icao24:
         render_rotations(icao24)
-        render_history(icao24)
-    if st.button("Fermer la fiche", type="tertiary", key="fiche_fermer"):
+        render_history(icao24, cle)
+    if cle == "carte" and st.button("Fermer la fiche", type="tertiary", key="fiche_fermer"):
         st.session_state["avion_choisi"] = None
         st.rerun(scope="fragment")
 
@@ -3015,7 +3207,7 @@ def render_radar() -> None:
             # construire la carte : l'itineraire s'y dessine.
             cle_carte = f"carte_{selection_scope(latest)}"
             avion = avion_choisi(cle_carte, latest)
-            trajet, coherent = itineraire_de(avion)
+            trajet, coherent, depart, contredit = vol_de(avion)
             dessous, dessus = calques_selection(avion, trajet, coherent)
 
             layer = pdk.Layer(
@@ -3131,7 +3323,7 @@ def render_radar() -> None:
                     "silhouette est orientée selon le cap réel ; la couleur "
                     "indique la phase de vol. " + biais
                 )
-            render_aircraft_card(avion, trajet, coherent)
+            render_aircraft_card(avion, trajet, coherent, depart=depart, contredit=contredit)
 
     with phase_column:
         if not latest.empty:
@@ -5276,6 +5468,35 @@ def _couche(requete: str, mise_en_forme):
         return None
 
 
+#: L'avion suivi sur le globe, a son dernier releve (un parametre : l'icao24).
+#: Memes colonnes que la carte : la fiche complete est la meme fonction.
+REQUETE_AVION = """
+select
+    p.latitude, p.longitude, p.callsign, p.origin_country, p.heading_deg,
+    p.barometric_altitude_ft, p.ground_speed_kt, p.flight_phase,
+    p.aircraft_icao24, p.snapshot_at, p.emergency_kind,
+    coalesce(a.manufacturer_group, 'Inconnu') as manufacturer_group,
+    a.airline_name, a.registration, a.aircraft_type, a.manufacturer,
+    a.model, a.operator, a.built_year, a.airline_country, a.airline_source
+from marts.fct_aircraft_positions p
+left join marts.dim_aircraft a using (aircraft_icao24)
+where p.aircraft_icao24 = ?
+order by p.snapshot_at desc
+limit 1
+"""
+
+
+def avion_du_globe(icao24: str) -> dict | None:
+    """La ligne du dernier releve de l'avion suivi, comme `avion_choisi` la rend."""
+    ligne = load(REQUETE_AVION, (icao24,))
+    if ligne.empty:
+        return None
+    return {
+        cle: None if isinstance(val, float) and pd.isna(val) else val
+        for cle, val in ligne.iloc[0].to_dict().items()
+    }
+
+
 def render_ciel(en_vol: int, last_seen) -> None:
     """Le globe, avec ce que le visiteur lui a demande dans cette session :
     le timelapse des 24 heures, la fiche de l'avion qu'il suit."""
@@ -5290,6 +5511,7 @@ def render_ciel(en_vol: int, last_seen) -> None:
             logger.exception("Timelapse du globe indisponible")
             temps = ciel.charge_temps(pd.DataFrame())
     fiche = None
+    complete = None
     suivi = ciel.icao_valide(st.session_state.get("ciel_suivi"))
     if suivi:
         try:
@@ -5299,6 +5521,16 @@ def render_ciel(en_vol: int, last_seen) -> None:
             logger.exception("Fiche du globe indisponible")
             details, piste = pd.DataFrame(), pd.DataFrame()
         fiche = ciel.fiche(suivi, details, piste)
+        # La fiche complete, sous le globe : la meme que celle de la carte.
+        # Son decollage et son arrivee s'affichent aussi dans le globe.
+        try:
+            avion = avion_du_globe(suivi)
+            if avion:
+                trajet, coherent, depart, contredit = vol_de(avion)
+                complete = (avion, trajet, coherent, depart, contredit)
+                fiche.update(ciel.horaires(lignes_horaires(avion, trajet, coherent, depart)))
+        except Exception:  # noqa: BLE001 - idem
+            logger.exception("Fiche complete du globe indisponible")
     heures = load(ciel.REQUETE_TEMPS_DISPO)
     positions = load(ciel.REQUETE)
     indices = _couche(couches.REQUETE_CARBONE, couches.indices_carbone)
@@ -5321,6 +5553,12 @@ def render_ciel(en_vol: int, last_seen) -> None:
         on_suivi_change=_ciel_demande_suivi,
         on_surligne_efface_change=_ciel_efface_surligne,
     )
+    if complete is not None:
+        avion, trajet, coherent, depart, contredit = complete
+        with st.container(key="fiche_globe"):
+            render_aircraft_card(
+                avion, trajet, coherent, depart=depart, contredit=contredit, cle="globe"
+            )
 
 
 def _render_body() -> None:

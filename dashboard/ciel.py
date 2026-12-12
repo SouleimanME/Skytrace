@@ -323,6 +323,19 @@ def fiche(icao: str, details: pd.DataFrame, piste: pd.DataFrame) -> dict:
     }
 
 
+def horaires(lignes: dict[str, str]) -> dict:
+    """Le decollage et l'arrivee estimee, pour la fiche du globe.
+
+    Au plus trois lignes courtes, ecrites par `textContent` : rien de ce qui
+    vient d'une source exterieure ne devient du HTML. `complete` dit au
+    globe que la fiche complete est affichee sous lui.
+    """
+    return {
+        "complete": True,
+        "horaires": [[str(k)[:24], str(v)[:64]] for k, v in list(lignes.items())[:3]],
+    }
+
+
 HTML = """
 <div class="ciel">
   <canvas class="globe" tabindex="0" role="img"
@@ -354,6 +367,7 @@ HTML = """
     <dl></dl>
     <p class="f-note"></p>
     <div class="f-boutons">
+      <button class="f-complete" type="button" hidden>Fiche complète</button>
       <button class="f-cockpit" type="button" aria-pressed="false" hidden>Vue du cockpit</button>
       <button class="f-fermer" type="button">Arrêter le suivi</button>
     </div>
@@ -478,7 +492,9 @@ button{ font:inherit; font-weight:600; color:var(--encre); cursor:pointer;
   background:rgba(14,24,33,.7); border:1px solid rgba(242,244,241,.28);
   border-radius:5px; padding:6px 12px; text-shadow:none; }
 button[hidden]{ display:none; }
-button:hover{ background:rgba(242,244,241,.16); }
+/* Le survol seulement avec une souris : sur un ecran tactile, l'etat de
+   survol reste colle au bouton touche, qui a l'air encore enfonce. */
+@media (hover:hover){ button:hover{ background:rgba(242,244,241,.16); } }
 button:disabled{ cursor:progress; opacity:.7; }
 button:focus-visible, input:focus-visible{ outline:2px solid #F08DBB; outline-offset:2px; }
 .frise{ display:flex; flex-direction:column; gap:2px; width:min(300px, 34cqi); }
@@ -509,9 +525,17 @@ button:focus-visible, input:focus-visible{ outline:2px solid #F08DBB; outline-of
   align-items:flex-end; gap:10px; max-width:calc(100% - 120px - min(40%, 30rem)); }
 .couches{ display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
 .couches button{ font-size:.8125rem; padding:7px 12px; }
-.couches button[aria-pressed="true"]{ background:rgba(242,244,241,.92); color:#0B1218;
-  border-color:transparent; }
-.ciel.suit .coin, .ciel.cockpit .zoom{ display:none; }
+/* Une couche active est rose, avec la croix qui la retire : on voit d'un
+   coup d'oeil ce qui est allume et comment l'eteindre. */
+.couches button[aria-pressed="true"]{ background:#F08DBB; color:#0B1218; border-color:#F08DBB; }
+.couches button[aria-pressed="true"]::after{ content:"×"; content:"×" / ""; margin-left:8px;
+  font-weight:700; }
+@media (hover:hover){
+  .couches button[aria-pressed="true"]:hover{ background:#F6AECF; }
+}
+/* En suivant un avion, les couches restent la, et la fiche passe dessous. */
+.ciel.suit .fiche{ top:calc(24px + var(--coin, 0px)); }
+.ciel.cockpit .coin, .ciel.cockpit .zoom, .ciel.cockpit .f-complete{ display:none; }
 .ciel.cockpit .voile{ opacity:0; }
 /* Dans le cockpit, la fiche se reduit a l'avion et a ses deux boutons. */
 .ciel.cockpit .fiche dl, .ciel.cockpit .f-note, .ciel.cockpit .temps-bouton,
@@ -568,7 +592,7 @@ button:focus-visible, input:focus-visible{ outline:2px solid #F08DBB; outline-of
      commandes du suivi. */
   .ciel.suit .horloge, .ciel.suit .temps-bouton{ display:none; }
   .zoom{ top:16px; right:16px; }
-  .ciel.suit .fiche{ right:12px; }
+  .ciel.suit .fiche{ right:12px; top:auto; }
   .coin{ top:52px; left:18px; right:64px; max-width:none; align-items:stretch; gap:8px; }
   .couches{ justify-content:flex-start; }
   .couches button{ font-size:.75rem; padding:5px 9px; }
@@ -2128,6 +2152,7 @@ export default function (component) {
   const ficheCie = fiche.querySelector('.f-cie');
   const ficheListe = fiche.querySelector('dl');
   const ficheNote = fiche.querySelector('.f-note');
+  const boutonComplete = fiche.querySelector('.f-complete');
   const ligne = (terme, valeur) => {
     const dt = document.createElement('dt');
     dt.textContent = terme;
@@ -2182,7 +2207,13 @@ export default function (component) {
     lignes.push(ligne('Vitesse', data.vit[choisi] + ' kt'));
     lignes.push(ligne('Cap', data.cap[choisi] + '°'));
     if (infos && infos.pays) lignes.push(ligne('Immatriculé en', infos.pays));
+    // Decollage et arrivee estimee : en tete, c'est ce qu'on cherche d'abord.
+    if (infos && Array.isArray(infos.horaires)) {
+      lignes.unshift(...infos.horaires.filter((h) => Array.isArray(h) && h.length === 2)
+        .map(([k, v]) => ligne(String(k), String(v))));
+    }
     ficheListe.replaceChildren(...lignes.flat());
+    boutonComplete.hidden = !(infos && infos.complete);
     let note = 'Altitude, vitesse et cap au dernier relevé.';
     if (infos) {
       note += infos.piste && infos.piste.lon.length > 1
@@ -2202,6 +2233,8 @@ export default function (component) {
     // Python cherche la fiche et le vol : un rejeu de la page, ou le
     // composant revient avec les memes avions et cet etat restaure.
     if (i >= 0 && !ficheDe(i) && setStateValue) setStateValue('suivi', ids[i]);
+    // Python oublie l'avion : la fiche complete sous le globe disparait.
+    if (i < 0 && data.fiche && setStateValue) setStateValue('suivi', '');
     if (i >= 0) deplace();
     sale = true;
   };
@@ -2327,12 +2360,15 @@ export default function (component) {
   };
 
   const cles = $('.cles');
+  const coin = $('.coin');
   const redimensionner = new ResizeObserver(() => {
     racine.style.setProperty('--cles', cles.offsetHeight + 'px');
+    racine.style.setProperty('--coin', coin.offsetHeight ? coin.offsetHeight + 10 + 'px' : '0px');
     cadrer();
   });
   redimensionner.observe(racine);
   redimensionner.observe(cles);
+  redimensionner.observe(coin);
   const surveillance = new IntersectionObserver((e) => { visible = e[e.length - 1].isIntersecting; });
   surveillance.observe(racine);
   cadrer();
@@ -2408,6 +2444,12 @@ export default function (component) {
   $('.eloigner').addEventListener('click', eloigner);
   const fermer = () => { choisir(-1); toile.focus({ preventScroll: true }); };
   fiche.querySelector('.f-fermer').addEventListener('click', fermer);
+  // La fiche complete est sous le globe, dans la page : on y descend.
+  const voirComplete = () => {
+    const cible = document.querySelector('.st-key-fiche_globe');
+    if (cible) cible.scrollIntoView({ behavior: calme ? 'auto' : 'smooth', block: 'start' });
+  };
+  boutonComplete.addEventListener('click', voirComplete);
 
   const local = (e) => {
     const r = toile.getBoundingClientRect();
@@ -2592,6 +2634,7 @@ export default function (component) {
     $('.rapprocher').removeEventListener('click', rapprocher);
     $('.eloigner').removeEventListener('click', eloigner);
     fiche.querySelector('.f-fermer').removeEventListener('click', fermer);
+    boutonComplete.removeEventListener('click', voirComplete);
     toile.removeEventListener('pointerdown', appui);
     toile.removeEventListener('pointermove', bouge);
     toile.removeEventListener('pointerup', lache);
